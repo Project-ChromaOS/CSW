@@ -256,10 +256,22 @@ static NTSTATUS system_info(u32 cls, u64 buf, u32 len, u32* ret) {
             return put_fixed(buf, len, ret, v);
         }
         case 0x69: {  // SystemProcessorBrandString
-            const char brand[] = "ARMv9 Processor (PocketNT)";
-            if (ret) *ret = sizeof(brand);
-            if (len < sizeof(brand)) return st::INFO_LENGTH_MISMATCH;
-            std::memcpy(gp<void>(buf), brand, sizeof(brand));
+            static const std::string brand = [] {
+                if (FILE* f = std::fopen("/proc/device-tree/compatible", "rb")) {
+                    char b[512] = {};
+                    size_t n = std::fread(b, 1, sizeof(b) - 1, f);
+                    std::fclose(f);
+                    for (size_t i = 0; i < n; ++i) if (b[i] == '\0') b[i] = ' ';
+                    std::string s(b, n);
+                    if (s.find("sm8750") != std::string::npos || s.find("qcom,sun") != std::string::npos)
+                        return std::string("Qualcomm(R) Snapdragon(TM) 8 Elite (Oryon)");
+                }
+                return std::string("ARMv9 Processor (ChromaOS)");
+            }();
+            const u32 sz = static_cast<u32>(brand.size() + 1);
+            if (ret) *ret = sz;
+            if (len < sz) return st::INFO_LENGTH_MISMATCH;
+            std::memcpy(gp<void>(buf), brand.c_str(), sz);
             return st::SUCCESS;
         }
         case 0x1c:    // SystemTimeAdjustmentInformation {adjustment, increment, disabled}: 15.625 ms, none

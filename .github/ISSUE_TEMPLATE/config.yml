@@ -1,11 +1,11 @@
 blank_issues_enabled: true
 contact_links:
-  - name: Discord
-    url: https://discord.gg/GJquA7AbEs
-    about: Questions and talk.
-  - name: Telegram
-    url: https://t.me/pocketnt
-    about: Questions and talk.
-  - name: Known limits
-    url: https://github.com/everettjf/PocketNT/blob/main/docs/roadmap.md#known-limits
-    about: What is known not to work yet.
+  - name: Project ChromaOS Organization
+    url: https://github.com/Project-ChromaOS
+    about: ChromaOS repositories, kernel, ChromaVK Mesa, and documentation.
+  - name: Upstream PocketNT
+    url: https://github.com/everettjf/PocketNT
+    about: Upstream Android user-mode NT kernel project.
+  - name: Known Limits & Roadmap
+    url: https://github.com/Project-ChromaOS/CSW/blob/main/docs/roadmap.md#known-limits
+    about: Current subsystem capabilities and known limitations.

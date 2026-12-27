@@ -1,10 +1,14 @@
-// The process that has Android's audio. It mixes what the session's programs play into one stream
-// and hands the microphone to those that record. The kernel starts it when a stream starts to run
-// (kernel/src/win32k/host.cpp), with the session's sound memory as descriptor 3; when nothing has
-// run for a while it ends by itself.
+// Host audio daemon for ChromaOS Subsystem for Windows (csw-sound / pntsound).
+// Mixes all Windows WASAPI/Wave streams in the shared memory ring (fd 3) to
+// PipeWire/PulseAudio on ChromaOS Linux (via dlopen libpulse-simple.so.0, zero extra
+// -devel headers required) or AAudio on Android.
 //
-// POCKETNT_SOUND=file.wav writes what would be heard into a file instead, at the same speed.
+// POCKETNT_SOUND=file.wav writes what would be heard into a WAV file instead.
+#ifdef __ANDROID__
 #include <aaudio/AAudio.h>
+#else
+#include <dlfcn.h>
+#endif
 #include <errno.h>
 #include <linux/futex.h>
 #include <math.h>
@@ -18,7 +22,9 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
+#include <thread>
 
 #include "../common/sound.hpp"
 
@@ -27,7 +33,7 @@ namespace {
 using namespace sound;
 
 Shared* g_shared;
-std::atomic<bool> g_failed{false};  // a stream broke off: open it anew
+std::atomic<bool> g_failed{false};
 
 long futex(std::atomic<uint32_t>& w, int op, uint32_t val, const timespec* ts = nullptr) {
     return syscall(SYS_futex, reinterpret_cast<uint32_t*>(&w), op, val, ts, nullptr, 0);
@@ -40,7 +46,6 @@ void ticked() {
 
 float value(const std::atomic<uint32_t>& bits) { return std::bit_cast<float>(bits.load(std::memory_order_relaxed)); }
 
-// The next `n` frames of everything that plays.
 void mix(Frame* out, uint32_t n) {
     memset(out, 0, n * sizeof(Frame));
     for (uint32_t i = 0; i < kStreams; ++i) {
@@ -58,7 +63,7 @@ void mix(Frame* out, uint32_t n) {
             out[j].right += f.right * right;
         }
         for (int c = 0; c < 2; ++c) s.peak[c] = std::bit_cast<uint32_t>(peak[c]);
-        s.read.compare_exchange_strong(at, at + k);  // not if it was reset meanwhile
+        s.read.compare_exchange_strong(at, at + k);
     }
     float gain = g_shared->mute ? 0 : value(g_shared->gain), peak[2] = {};
     for (uint32_t j = 0; j < n; ++j) {
@@ -70,7 +75,6 @@ void mix(Frame* out, uint32_t n) {
     for (int c = 0; c < 2; ++c) g_shared->peak[c] = std::bit_cast<uint32_t>(peak[c]);
 }
 
-// `n` recorded frames for everybody who records; null: silence.
 void record(const float* mono, uint32_t n) {
     for (uint32_t i = 0; i < kStreams; ++i) {
         Stream& s = g_shared->streams[i];
@@ -78,7 +82,6 @@ void record(const float* mono, uint32_t n) {
         uint64_t at = s.written;
         Frame* ring = sound::ring(g_shared, i);
         float gain = value(s.gain[0]), peak = 0;
-        // Who does not fetch what was recorded loses the newest.
         uint32_t k = static_cast<uint32_t>(std::min<uint64_t>(n, kRingFrames - std::min<uint64_t>(at - s.read, kRingFrames)));
         for (uint32_t j = 0; j < k; ++j) {
             float v = mono ? mono[j] * gain : 0;
@@ -89,6 +92,8 @@ void record(const float* mono, uint32_t n) {
         s.written = at + k;
     }
 }
+
+#ifdef __ANDROID__
 
 aaudio_data_callback_result_t play_callback(AAudioStream*, void*, void* data, int32_t n) {
     mix(static_cast<Frame*>(data), static_cast<uint32_t>(n));
@@ -102,13 +107,15 @@ aaudio_data_callback_result_t record_callback(AAudioStream*, void*, void* data, 
     return AAUDIO_CALLBACK_RESULT_CONTINUE;
 }
 
-void error_callback(AAudioStream*, void*, aaudio_result_t) {  // headphones came or went
+void error_callback(AAudioStream*, void*, aaudio_result_t) {
     g_failed = true;
     g_shared->wake.fetch_add(1);
     futex(g_shared->wake, FUTEX_WAKE, 1);
 }
 
-AAudioStream* try_stream(bool recording, bool low_latency) {
+using AudioHandle = AAudioStream*;
+
+AudioHandle try_stream(bool recording, bool low_latency) {
     AAudioStreamBuilder* b = nullptr;
     if (AAudio_createStreamBuilder(&b) != AAUDIO_OK) return nullptr;
     AAudioStreamBuilder_setDirection(b, recording ? AAUDIO_DIRECTION_INPUT : AAUDIO_DIRECTION_OUTPUT);
@@ -127,11 +134,8 @@ AAudioStream* try_stream(bool recording, bool low_latency) {
     AAudioStream* s = nullptr;
     aaudio_result_t r = AAudioStreamBuilder_openStream(b, &s);
     AAudioStreamBuilder_delete(b);
-    const char* stage = r == AAUDIO_OK ? "start" : "open";
     if (r == AAUDIO_OK) r = AAudioStream_requestStart(s);
     if (r != AAUDIO_OK) {
-        fprintf(stderr, "[sound] %s %s (%s): %s\n", stage, recording ? "microphone" : "speaker",
-                low_latency ? "low latency" : "default", AAudio_convertResultToText(r));
         if (s) AAudioStream_close(s);
         return nullptr;
     }
@@ -142,18 +146,133 @@ AAudioStream* try_stream(bool recording, bool low_latency) {
     return s;
 }
 
-AAudioStream* open_stream(bool recording) {
+AudioHandle open_stream(bool recording) {
     if (auto* stream = try_stream(recording, true)) return stream;
-    // Keep the mixer's sample format and callback period when the fast path is unavailable.
     return try_stream(recording, false);
 }
 
-void close_stream(AAudioStream*& s) {
+void close_stream(AudioHandle& s) {
     if (!s) return;
     AAudioStream_requestStop(s);
     AAudioStream_close(s);
     s = nullptr;
 }
+
+#else  // ChromaOS / Desktop Linux PipeWire-PulseAudio backend via dlopen
+
+struct pa_simple;
+struct pa_sample_spec {
+    int format;
+    uint32_t rate;
+    uint8_t channels;
+};
+struct pa_buffer_attr {
+    uint32_t maxlength;
+    uint32_t tlength;
+    uint32_t prebuf;
+    uint32_t minreq;
+    uint32_t fragsize;
+};
+
+constexpr int PA_STREAM_PLAYBACK = 1;
+constexpr int PA_STREAM_RECORD = 2;
+constexpr int PA_SAMPLE_FLOAT32LE = 5;
+
+struct PulseApi {
+    void* lib = nullptr;
+    pa_simple* (*simple_new)(const char*, const char*, int, const char*, const char*,
+                             const pa_sample_spec*, const void*, const pa_buffer_attr*, int*) = nullptr;
+    int (*simple_write)(pa_simple*, const void*, size_t, int*) = nullptr;
+    int (*simple_read)(pa_simple*, void*, size_t, int*) = nullptr;
+    void (*simple_free)(pa_simple*) = nullptr;
+    bool load() {
+        if (simple_new) return true;
+        for (const char* name : {"libpulse-simple.so.0", "libpulse-simple.so"}) {
+            lib = dlopen(name, RTLD_NOW | RTLD_LOCAL);
+            if (lib) break;
+        }
+        if (!lib) return false;
+        simple_new = reinterpret_cast<decltype(simple_new)>(dlsym(lib, "pa_simple_new"));
+        simple_write = reinterpret_cast<decltype(simple_write)>(dlsym(lib, "pa_simple_write"));
+        simple_read = reinterpret_cast<decltype(simple_read)>(dlsym(lib, "pa_simple_read"));
+        simple_free = reinterpret_cast<decltype(simple_free)>(dlsym(lib, "pa_simple_free"));
+        return simple_new && simple_write && simple_read && simple_free;
+    }
+} g_pa;
+
+struct LinuxAudioStream {
+    pa_simple* pa = nullptr;
+    bool recording = false;
+    std::atomic<bool> stop{false};
+    std::thread worker;
+};
+
+using AudioHandle = LinuxAudioStream*;
+
+AudioHandle open_stream(bool recording) {
+    if (!g_pa.load()) return nullptr;
+    pa_sample_spec ss{PA_SAMPLE_FLOAT32LE, kRate, static_cast<uint8_t>(recording ? 1 : 2)};
+    uint32_t period_bytes = kPeriod * sizeof(float) * ss.channels;
+    pa_buffer_attr attr{
+        period_bytes * 4,
+        recording ? static_cast<uint32_t>(-1) : period_bytes * 2,
+        static_cast<uint32_t>(-1),
+        period_bytes,
+        recording ? period_bytes : static_cast<uint32_t>(-1),
+    };
+    int err = 0;
+    pa_simple* pa = g_pa.simple_new(nullptr, "ChromaOS Windows Subsystem",
+                                    recording ? PA_STREAM_RECORD : PA_STREAM_PLAYBACK,
+                                    nullptr, recording ? "Windows Microphone" : "Windows Audio",
+                                    &ss, nullptr, &attr, &err);
+    if (!pa) {
+        fprintf(stderr, "[csw-sound] pa_simple_new(%s) failed: %d\n", recording ? "record" : "playback", err);
+        return nullptr;
+    }
+    auto* st = new LinuxAudioStream{pa, recording, false, {}};
+    if (!recording) g_shared->latency = kPeriod * 3;
+    st->worker = std::thread([st]() {
+        if (!st->recording) {
+            Frame buf[kPeriod];
+            while (!st->stop.load(std::memory_order_relaxed)) {
+                mix(buf, kPeriod);
+                ticked();
+                int e = 0;
+                if (g_pa.simple_write(st->pa, buf, sizeof buf, &e) < 0) {
+                    g_failed = true;
+                    g_shared->wake.fetch_add(1);
+                    futex(g_shared->wake, FUTEX_WAKE, 1);
+                    break;
+                }
+            }
+        } else {
+            float buf[kPeriod];
+            while (!st->stop.load(std::memory_order_relaxed)) {
+                int e = 0;
+                if (g_pa.simple_read(st->pa, buf, sizeof buf, &e) < 0) {
+                    g_failed = true;
+                    g_shared->wake.fetch_add(1);
+                    futex(g_shared->wake, FUTEX_WAKE, 1);
+                    break;
+                }
+                record(buf, kPeriod);
+                ticked();
+            }
+        }
+    });
+    return st;
+}
+
+void close_stream(AudioHandle& s) {
+    if (!s) return;
+    s->stop.store(true, std::memory_order_relaxed);
+    if (s->worker.joinable()) s->worker.join();
+    if (s->pa) g_pa.simple_free(s->pa);
+    delete s;
+    s = nullptr;
+}
+
+#endif
 
 uint64_t now_ns() {
     timespec t;
@@ -205,7 +324,7 @@ int main() {
     g_shared->latency = 0;
     g_shared->wanted = 0;
     g_shared->alive = 1;
-    AAudioStream *out = nullptr, *in = nullptr;
+    AudioHandle out = nullptr, in = nullptr;
     uint64_t last_out = now_ns(), last_in = 0, last_look = 0, clock_at = now_ns(), retry_out = 0, retry_in = 0;
     for (;;) {
         uint32_t seen = g_shared->wake;
@@ -225,21 +344,18 @@ int main() {
         if (plays) last_out = now;
         if (records) last_in = now;
         if (g_failed.exchange(false)) close_stream(out), close_stream(in);
-        // The phone's audio sleeps when nothing has played for some seconds.
         if (out && now - last_out > 3000000000ull) close_stream(out);
-        if (in && now - last_in > 1000000000ull) close_stream(in);
+        if (in && now - last_in > 3000000000ull) close_stream(in);
         if (!file && plays && !out && now >= retry_out && !(out = open_stream(false))) retry_out = now + 2000000000ull;
         if (!file && records && !in && now >= retry_in && !(in = open_stream(true))) retry_in = now + 2000000000ull;
         if (!plays && !records && now - std::max(last_out, last_in) > 10000000000ull) {
             wav.header();
             g_shared->alive = 0;
-            // Something may have started just now, and found this process alive.
             bool runs = false;
             for (Stream& s : g_shared->streams) runs |= s.pid && s.running;
             if (!runs) return 0;
             g_shared->alive = 1;
         }
-        // Without a device the time still passes, for whoever plays or records.
         bool pace_out = plays && !out, pace_in = records && !in;
         if (pace_out || pace_in) {
             if (now > clock_at + 200000000ull) clock_at = now;

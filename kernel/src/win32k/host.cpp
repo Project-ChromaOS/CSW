@@ -572,7 +572,7 @@ struct SoundProcess {
         std::string dir(self, n);
         dir.resize(dir.rfind('/') + 1);
         std::string path;
-        for (const char* name : {"pntsound", "libpntsound.so"})
+        for (const char* name : {"csw-sound", "pntsound", "libpntsound.so"})
             if (path.empty() && access((dir + name).c_str(), X_OK) == 0) path = dir + name;
         if (path.empty()) return;
         pid = fork();

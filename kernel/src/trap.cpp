@@ -1,5 +1,10 @@
 #include <algorithm>
+#if defined(__ANDROID__) || defined(__GLIBC__)
 #include <asm/sigcontext.h>
+#else
+#include <signal.h>
+#include <ucontext.h>
+#endif
 #include <linux/audit.h>
 #include <linux/filter.h>
 #include <linux/seccomp.h>

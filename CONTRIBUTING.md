@@ -1,54 +1,32 @@
-# Contributing
+# Contributing to ChromaOS Subsystem for Windows (CSW)
 
-Thank you for helping. The most useful things right now:
+Thank you for helping improve CSW!
 
-- **Try it on your phone** and [report](https://github.com/everettjf/PocketNT/issues/new/choose) how far it gets, above all on phones
-  with an Adreno or Mali GPU.
-- **Report a program** that does not work. Attach the log file: *Help and feedback* → *Report a problem* saves it.
-- **Fix something** from the [known limits](docs/roadmap.md#known-limits) or the roadmap. For anything large, open an issue first, so
-  that nobody works for nothing.
+- **Test on your ChromaOS / ARM64 Linux device** and [file a report](https://github.com/Project-ChromaOS/CSW/issues/new/choose) with hardware details (SoC, GPU / Mesa Turnip / ChromaVK version, kernel version).
+- **Report Windows programs** that fail to launch or misbehave, attaching `~/.local/share/chromaos-windows/csw.log`.
+- **Contribute fixes or features** (DX9/DX12/Vulkan ICD hardware bridges, Wayland UX, syscall coverage). Open an issue first for large architectural changes.
 
-## The clean room
+## Clean-Room Policy
 
-PocketNT contains no Microsoft code, and it has to stay that way. Contributions may be based on:
+CSW contains **no Microsoft source code or binaries**, and must remain that way. Contributions may only rely on:
 
-- public documentation, public headers and the structure layouts in public symbols;
-- what programs ask for at run time, seen from the outside: system calls, their arguments and results.
+- Public Microsoft documentation, public SDK/WDK headers, and public symbol layouts;
+- Runtime observations from outside (system call arguments, IOCTL layouts, and return values).
 
-They may not be based on leaked source code, on decompiled Microsoft code, or on code of other projects whose license does not
-allow it. If you have seen Windows source code, please do not work on the parts it covers.
+Never commit Windows binaries, DLLs, ESD/WIM/ISO images, or leaked/decompiled proprietary code.
 
-Never commit files of Windows or of other people's programs, not even for a test.
+## Scope
 
-## What fits
+- **64-bit only**: Windows ARM64 natively and Windows x64 via Prism. 32-bit (x86) is out of scope.
+- **License**: All contributions are licensed under [GNU General Public License v3.0 (GPL-3.0)](LICENSE), preserving upstream [everettjf/PocketNT](https://github.com/everettjf/PocketNT) attribution.
 
-- 64-bit only: ARM64 programs, and x64 ones with the translator that comes with Windows. 32-bit programs are not a goal.
-- One version of Windows at a time, which is [tested as a whole](docs/windows-image.md).
-- Code, comments and documents are in English. The app's texts are also in Simplified Chinese; if you change one and do not
-  speak the other language, say so in the pull request.
-
-## Building and testing
-
-[docs/development.md](docs/development.md) has the steps. Before a pull request, run on a device:
+## Building
 
 ```bash
-./scripts/test_device.sh
+# Cross-compile csw-kernel, csw-setup, guest DLLs and shell
+./chromaos/build.sh
+
+# Build native ARM64 Linux host daemons & Qt6 Wayland frontend
+cmake -S chromaos -B build/host
+cmake --build build/host -j$(nproc)
 ```
-
-```bash
-./scripts/test_apps.sh
-```
-
-For every pull request GitHub builds the app, installs Windows 11 on an ARM64 computer and runs those guest tests that need no
-phone, also as on an older processor and an older Linux. The app it built can be downloaded from the run (*PocketNT-debug*). The
-first time, a maintainer has to allow the run.
-
-A fix comes with a test where that is possible: a script in `tests/guest` with its expected output, which must not depend on
-the language of Windows. Follow the style of the code around yours. Comments say why, not what.
-
-By contributing you agree that your work is under the project's license, [GPL-3.0](LICENSE).
-
-## Being together
-
-Be kind and to the point. Criticize code, not people. Harassment is not tolerated; the maintainer removes it, and those who
-keep at it.

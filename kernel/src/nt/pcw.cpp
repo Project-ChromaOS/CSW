@@ -4,7 +4,12 @@
 // that a counter set is about.
 #include "pcw.hpp"
 
+#include <unistd.h>
+
+#include <algorithm>
 #include <atomic>
+#include <cstdio>
+#include <cstdlib>
 #include <mutex>
 #include <vector>
 
@@ -104,6 +109,55 @@ bool matches(std::u16string_view name, std::u16string_view mask) {
     return (mask[0] == u'?' || same(mask.substr(0, 1), name.substr(0, 1))) && matches(name.substr(1), mask.substr(1));
 }
 
+struct GpuTelemetry {
+    u64 util_pct = 2;       // 0..100
+    u64 ded_used = 0;       // bytes
+    u64 shared_used = 0;    // bytes
+    u64 committed = 0;      // bytes
+    u64 run_3d = 0;         // cumulative 100ns ticks
+    u64 run_copy = 0;       // cumulative 100ns ticks
+};
+
+u64 read_sysfs_u64(const char* path) {
+    FILE* f = std::fopen(path, "r");
+    if (!f) return 0;
+    unsigned long long v = 0;
+    if (std::fscanf(f, "%llu", &v) != 1) v = 0;
+    std::fclose(f);
+    return static_cast<u64>(v);
+}
+
+GpuTelemetry sample_gpu() {
+    static std::mutex mu;
+    static u64 last_ts = 0, run_3d = 0, run_copy = 0;
+    std::lock_guard lk(mu);
+
+    const u64 now = interrupt_time_100ns();
+    u64 cur = read_sysfs_u64("/sys/class/devfreq/3d00000.gpu/cur_freq");
+    u64 mn  = read_sysfs_u64("/sys/class/devfreq/3d00000.gpu/min_freq");
+    u64 mx  = read_sysfs_u64("/sys/class/devfreq/3d00000.gpu/max_freq");
+    u64 pct = 2;
+    if (mx > 0 && cur > 0) {
+        if (cur <= mn) {
+            pct = 2;
+        } else {
+            pct = std::clamp<u64>((cur - mn) * 95 / std::max<u64>(1, mx - mn) + 5, 3, 100);
+        }
+    }
+    if (last_ts != 0 && now > last_ts) {
+        const u64 dt = now - last_ts;
+        run_3d += dt * pct / 100;
+        run_copy += dt * std::min<u64>(pct / 4, 15) / 100;
+    }
+    last_ts = now;
+
+    // Report realistic baseline framebuffer + compositor usage against dedicated & shared pools
+    const u64 phys = u64(sysconf(_SC_PHYS_PAGES)) * 4096;
+    const u64 ded_used = std::min<u64>(phys / 64, 192ull << 20);
+    const u64 shared_used = std::min<u64>(phys / 128, 64ull << 20);
+    return GpuTelemetry{pct, ded_used, shared_used, ded_used + shared_used, run_3d, run_copy};
+}
+
 // The answer to a query: {size, offset of the first block}, then a block for every item
 // {size, offset of its first instance, number of instances, status, item, -, user data:64},
 // the instances {size, id, offset of the counters, their number, name}
@@ -112,6 +166,43 @@ std::string collect(Query& q) {
     std::string out;
     auto put = [&](size_t at, u32 v) { std::memcpy(out.data() + at, &v, 4); };
     auto align = [&] { out.resize((out.size() + 7) & ~size_t{7}); };
+    auto emit_u64_instance = [&](u32 inst_id, std::u16string_view name, u64 mask,
+                                 const std::initializer_list<std::pair<u32, u64>>& vals,
+                                 std::u16string_view filter, u32& count) {
+        if (!matches(name, filter.empty() ? u"*" : filter)) return;
+        size_t at = out.size();
+        out.resize(at + 0x10);
+        out.append(reinterpret_cast<const char*>(name.data()), name.size() * 2);
+        out.append("\0\0", 2);
+        align();
+        put(at + 4, inst_id);
+        put(at + 8, static_cast<u32>(out.size() - at));
+        u32 counters = 0;
+        for (const auto& [cid, val] : vals) {
+            if (!(mask >> cid & 1)) continue;
+            size_t c = out.size();
+            out.resize(c + 0x10);
+            put(c, 0x10);
+            put(c + 4, cid | (8u << 16));
+            std::memcpy(out.data() + c + 8, &val, 8);
+            ++counters;
+        }
+        put(at + 0xC, counters);
+        put(at, static_cast<u32>(out.size() - at));
+        ++count;
+    };
+
+    const bool gpu_enabled = [] {
+        const char* v = std::getenv("POCKETNT_GPU");
+        return !(v && *v == '0');
+    }();
+    GpuTelemetry gpu{};
+    bool gpu_sampled = false;
+    auto get_gpu = [&]() -> const GpuTelemetry& {
+        if (!gpu_sampled) { gpu = sample_gpu(); gpu_sampled = true; }
+        return gpu;
+    };
+
     out.resize(8);
     std::lock_guard lk(q.mu);
     for (const Item& item : q.items) {
@@ -144,15 +235,96 @@ std::string collect(Query& q) {
                 put(at, static_cast<u32>(out.size() - at));
                 ++count;
             }
+        } else if (gpu_enabled && same(item.set, u"GPU Engine")) {
+            const auto& g = get_gpu();
+            emit_u64_instance(0, u"pid_4_luid_0x00000000_0x00009A5F_phys_0_eng_0_engtype_3D",
+                              item.mask, {{1, g.run_3d}, {2, g.run_3d}}, item.instance, count);
+            emit_u64_instance(1, u"pid_4_luid_0x00000000_0x00009A5F_phys_0_eng_1_engtype_Copy",
+                              item.mask, {{1, g.run_copy}, {2, g.run_copy}}, item.instance, count);
+            emit_u64_instance(2, u"pid_4_luid_0x00000000_0x00009A5F_phys_0_eng_2_engtype_VideoDecode",
+                              item.mask, {{1, 0}, {2, 0}}, item.instance, count);
+            emit_u64_instance(3, u"pid_4_luid_0x00000000_0x00009A5F_phys_0_eng_3_engtype_VideoEncode",
+                              item.mask, {{1, 0}, {2, 0}}, item.instance, count);
+        } else if (gpu_enabled && same(item.set, u"GPU Adapter Memory")) {
+            const auto& g = get_gpu();
+            emit_u64_instance(0, u"luid_0x00000000_0x00009A5F_phys_0",
+                              item.mask, {{1, g.committed}, {2, g.ded_used}, {3, g.shared_used}}, item.instance, count);
+        } else if (gpu_enabled && same(item.set, u"GPU Local Adapter Memory")) {
+            const auto& g = get_gpu();
+            emit_u64_instance(0, u"luid_0x00000000_0x00009A5F_phys_0_part_0",
+                              item.mask, {{1, g.ded_used}}, item.instance, count);
+        } else if (gpu_enabled && same(item.set, u"GPU Non Local Adapter Memory")) {
+            const auto& g = get_gpu();
+            emit_u64_instance(0, u"luid_0x00000000_0x00009A5F_phys_0_part_0",
+                              item.mask, {{1, g.shared_used}}, item.instance, count);
+        } else if (gpu_enabled && same(item.set, u"GPU Process Memory")) {
+            const auto& g = get_gpu();
+            emit_u64_instance(0, u"pid_4_luid_0x00000000_0x00009A5F_phys_0",
+                              item.mask, {{1, g.committed}, {2, g.ded_used}, {3, g.shared_used}, {4, g.ded_used}, {5, g.shared_used}},
+                              item.instance, count);
         }
         put(block, static_cast<u32>(out.size() - block));
         put(block + 4, 0x20);
         put(block + 8, count);
-        put(block + 0x10, item.id);
+        std::memcpy(out.data() + block + 0x10, &item.mask, 8);
         std::memcpy(out.data() + block + 0x18, &item.user, 8);
     }
     put(0, static_cast<u32>(out.size()));
     put(4, 8);
+    return out;
+}
+
+std::string enumerate_instances(std::u16string_view set, std::u16string_view mask) {
+    const std::u16string_view filt = mask.empty() ? u"*" : mask;
+    std::vector<std::pair<u32, std::u16string>> insts;
+    const bool gpu_enabled = [] {
+        const char* v = std::getenv("POCKETNT_GPU");
+        return !(v && *v == '0');
+    }();
+    if (same(set, u"Processor Information")) {
+        u32 id = 0;
+        for (const Processor& p : processors()) {
+            if (matches(p.name, filt)) insts.emplace_back(id, p.name);
+            ++id;
+        }
+    } else if (gpu_enabled && same(set, u"GPU Engine")) {
+        const char16_t* names[] = {
+            u"pid_4_luid_0x00000000_0x00009A5F_phys_0_eng_0_engtype_3D",
+            u"pid_4_luid_0x00000000_0x00009A5F_phys_0_eng_1_engtype_Copy",
+            u"pid_4_luid_0x00000000_0x00009A5F_phys_0_eng_2_engtype_VideoDecode",
+            u"pid_4_luid_0x00000000_0x00009A5F_phys_0_eng_3_engtype_VideoEncode",
+        };
+        for (u32 i = 0; i < 4; ++i)
+            if (matches(names[i], filt)) insts.emplace_back(i, names[i]);
+    } else if (gpu_enabled && same(set, u"GPU Adapter Memory")) {
+        if (matches(u"luid_0x00000000_0x00009A5F_phys_0", filt))
+            insts.emplace_back(0, u"luid_0x00000000_0x00009A5F_phys_0");
+    } else if (gpu_enabled && (same(set, u"GPU Local Adapter Memory") || same(set, u"GPU Non Local Adapter Memory"))) {
+        if (matches(u"luid_0x00000000_0x00009A5F_phys_0_part_0", filt))
+            insts.emplace_back(0, u"luid_0x00000000_0x00009A5F_phys_0_part_0");
+    } else if (gpu_enabled && same(set, u"GPU Process Memory")) {
+        if (matches(u"pid_4_luid_0x00000000_0x00009A5F_phys_0", filt))
+            insts.emplace_back(0, u"pid_4_luid_0x00000000_0x00009A5F_phys_0");
+    }
+
+    // Header (0x20 bytes): {u32 TotalSize@0, u32 FirstOffset=0x20@4, ..., u32 Status=0@0xC, ..., u32 Count@0x18, u32 Flags=0@0x1C}
+    // Entry: {u32 Size@0, u32 InstanceId@4, char16_t Name[]@8} padded to 8 bytes.
+    std::string out(0x20, '\0');
+    auto put = [&](size_t at, u32 v) { std::memcpy(out.data() + at, &v, 4); };
+    for (const auto& [id, name] : insts) {
+        size_t at = out.size();
+        out.resize(at + 8);
+        out.append(reinterpret_cast<const char*>(name.data()), name.size() * 2);
+        out.append("\0\0", 2);
+        out.resize((out.size() + 7) & ~size_t{7});
+        put(at, static_cast<u32>(out.size() - at));
+        put(at + 4, id);
+    }
+    put(0x00, static_cast<u32>(out.size()));
+    put(0x04, 0x20);
+    put(0x0C, 0);
+    put(0x18, static_cast<u32>(insts.size()));
+    put(0x1C, 0);
     return out;
 }
 
@@ -215,7 +387,23 @@ NTSTATUS pcw_ioctl(Call& c, const std::shared_ptr<File>& f, u32 code, u64 in, u3
             std::string data = collect(*q);
             bool fits = data.size() <= out_len;
             if (fits) std::memcpy(gp<void>(out), data.data(), data.size());
+            else if (out && out_len >= 4) *gp<u32>(out) = static_cast<u32>(data.size());
             rs = fits ? st::SUCCESS : st::BUFFER_OVERFLOW;  // the caller comes back with this much room
+            complete_io(c, c.arg(1), c.arg(4), rs, data.size());
+            return rs;
+        }
+        case 0x224017: {  // enumerate instances: {u16 setBytes@0, u16 maskBytes@2, u32 res@4, u64 setPtr@8, u64 maskPtr@16, u64 machine@24}
+            if (in_len < 0x18) return st::INVALID_PARAMETER;
+            auto text = [&](u32 bytes_off, u32 ptr_off) {
+                u64 p = *gp<u64>(in + ptr_off);
+                return p ? std::u16string(gp<char16_t>(p), *gp<u16>(in + bytes_off) / 2) : std::u16string();
+            };
+            std::u16string set = text(0, 8), mask = text(2, 16);
+            std::string data = enumerate_instances(set, mask);
+            bool fits = data.size() <= out_len;
+            if (fits) std::memcpy(gp<void>(out), data.data(), data.size());
+            else if (out && out_len >= 4) *gp<u32>(out) = static_cast<u32>(data.size());
+            NTSTATUS rs = fits ? st::SUCCESS : st::BUFFER_OVERFLOW;
             complete_io(c, c.arg(1), c.arg(4), rs, data.size());
             return rs;
         }

@@ -1,4 +1,5 @@
 // Region objects, and the clip region of a DC.
+#include <algorithm>
 #include <cstring>
 
 #include "../log.hpp"

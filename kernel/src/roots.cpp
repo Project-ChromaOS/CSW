@@ -44,29 +44,55 @@ std::string sha1_hex(const std::string& in) {
     return out;
 }
 
-// The first certificate of a PEM file.
-std::string certificate_in(const std::string& pem) {
+// Extract every certificate from a single-cert or multi-cert PEM bundle.
+void append_pem_certs(const std::string& pem, std::vector<Root>& roots) {
     static const char kBegin[] = "-----BEGIN CERTIFICATE-----";
-    size_t at = pem.find(kBegin), end = pem.find("-----END", at);
-    std::string der;
-    if (at == std::string::npos || end == std::string::npos) return der;
-    u32 have = 0, bits = 0;
-    for (at += sizeof kBegin - 1; at < end; ++at) {
-        char ch = pem[at];
-        int v = ch >= 'A' && ch <= 'Z' ? ch - 'A' : ch >= 'a' && ch <= 'z' ? ch - 'a' + 26 : ch >= '0' && ch <= '9' ? ch - '0' + 52
-              : ch == '+' ? 62 : ch == '/' ? 63 : -1;
-        if (v < 0) continue;
-        bits = bits << 6 | static_cast<u32>(v);
-        if ((have += 6) >= 8) der += static_cast<char>(bits >> (have -= 8));
+    size_t pos = 0;
+    while ((pos = pem.find(kBegin, pos)) != std::string::npos) {
+        size_t end = pem.find("-----END", pos);
+        if (end == std::string::npos) break;
+        std::string der;
+        u32 have = 0, bits = 0;
+        for (size_t at = pos + sizeof kBegin - 1; at < end; ++at) {
+            char ch = pem[at];
+            int v = ch >= 'A' && ch <= 'Z' ? ch - 'A' : ch >= 'a' && ch <= 'z' ? ch - 'a' + 26 : ch >= '0' && ch <= '9' ? ch - '0' + 52
+                  : ch == '+' ? 62 : ch == '/' ? 63 : -1;
+            if (v < 0) continue;
+            bits = bits << 6 | static_cast<u32>(v);
+            if ((have += 6) >= 8) der += static_cast<char>(bits >> (have -= 8));
+        }
+        pos = end + 8;
+        if (der.empty()) continue;
+        // A serialized store element: {property id, encoding, size, data}; 32 is the certificate
+        u32 head[3] = {32, 1, static_cast<u32>(der.size())};
+        Root r;
+        r.name = sha1_hex(der);
+        r.blob.assign(reinterpret_cast<u8*>(head), reinterpret_cast<u8*>(head) + sizeof head);
+        r.blob.insert(r.blob.end(), der.begin(), der.end());
+        roots.push_back(std::move(r));
     }
-    return der;
 }
 
 }  // namespace
 
 std::vector<Root> host_roots() {
     std::vector<Root> roots;
-    for (const char* dir : {"/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts"}) {
+    // Desktop Linux (ChromaOS / Fedora / Debian) multi-cert CA bundles
+    for (const char* bundle : {
+             "/etc/pki/tls/certs/ca-bundle.crt",
+             "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+             "/etc/ssl/certs/ca-certificates.crt",
+             "/etc/ssl/cert.pem",
+         }) {
+        std::ifstream f(bundle);
+        if (!f) continue;
+        std::stringstream text;
+        text << f.rdbuf();
+        append_pem_certs(text.str(), roots);
+        if (!roots.empty()) return roots;
+    }
+    // Android / directory-based cert stores fallback
+    for (const char* dir : {"/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts", "/etc/ssl/certs"}) {
         DIR* d = opendir(dir);
         if (!d) continue;
         while (dirent* e = readdir(d)) {
@@ -74,15 +100,7 @@ std::vector<Root> host_roots() {
             std::ifstream f(std::string(dir) + "/" + e->d_name);
             std::stringstream text;
             text << f.rdbuf();
-            std::string der = certificate_in(text.str());
-            if (der.empty()) continue;
-            // A serialized store element: {property id, encoding, size, data}; 32 is the certificate
-            u32 head[3] = {32, 1, static_cast<u32>(der.size())};
-            Root r;
-            r.name = sha1_hex(der);
-            r.blob.assign(reinterpret_cast<u8*>(head), reinterpret_cast<u8*>(head) + sizeof head);
-            r.blob.insert(r.blob.end(), der.begin(), der.end());
-            roots.push_back(std::move(r));
+            append_pem_certs(text.str(), roots);
         }
         closedir(d);
         if (!roots.empty()) break;

@@ -1,6 +1,25 @@
 # Changelog
 
-## 0.2.0
+## CSW 0.1.0 (ChromaOS Subsystem for Windows)
+
+**First public ChromaOS ARM64 Linux release** (ported and extended from upstream PocketNT 0.2.0, GPL-3.0).
+
+- **Native Linux ARM64 port (`csw-kernel`)**: static-PIE `aarch64-linux-musl` build mapped above Windows' 128 TB user VA (`~0xaaaa...`), running natively on ChromaOS (Fedora 45 ARM64 / Linux 7.4) with zero VM overhead.
+- **ChromaOS desktop integration (`chromaos/`)**:
+  - `csw-display`: Qt6 Wayland / KDE Plasma 6 frontend with touch gestures, clipboard sync, virtual keyboard (IME) support, and `Ctrl+Alt+P` seamless single-window pop-out.
+  - `csw-sound`: native PipeWire / PulseAudio audio daemon (`dlopen`, zero build-time audio header deps).
+  - `csw` CLI & `csw_manager.py` graphical manager + `.desktop` launcher.
+- **Adreno 830 / ChromaVK GPU 0 & live Task Manager telemetry**:
+  - Upgraded WDDM model to 2.4 (`2400`), implemented `NtDxgkIsFeatureEnabled(0x10000000)`, `NtGdiDdDDIQueryStatistics` (`Type 0/5/10/11/12/13/14`), `KMTQAITYPE_GETNODEMETADATA`, `KMTQAITYPE_NODEPERFDATA` (Adreno devfreq), and `KMTQAITYPE_ADAPTERPERFDATA` (Adreno `gpuss0-thermal` live temperature).
+  - Implemented all 5 GPU PCW counter sets (`GPU Engine`, `GPU Adapter Memory`, `GPU Local Adapter Memory`, `GPU Non Local Adapter Memory`, `GPU Process Memory`), fixed 64-bit `CounterMask` offset in `pcw.cpp`, and auto-linked `dxgmms2.sys` MUI metadata.
+  - Task Manager Performance tab now natively displays `GPU 0 (Qualcomm(R) Adreno(TM) 830 GPU)`, 3D/Copy/Video Encode/Video Decode graphs, dedicated/shared VRAM, driver version/date, and live temperature.
+- **Configuration Manager PnP device tree (`\Device\DeviceApi\CMApi`)**:
+  - Added kernel-mode PnP device enumeration, `SetupDi` interface & `DEVPKEY_Gpu_*` properties, and Simplified Chinese (`LCID 0x804`) Device Manager class localization.
+- **ChromaOS system identity**: hostname `ChromaOS`, `ChromaOS Network Interface`, and `Qualcomm(R) Snapdragon(TM) 8 Elite (Oryon)` processor brand string.
+
+---
+
+## Upstream PocketNT 0.2.0
 
 **Programs for Intel and AMD processors (x64) run.**
 

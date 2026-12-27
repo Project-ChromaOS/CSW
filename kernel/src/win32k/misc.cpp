@@ -736,10 +736,10 @@ NTSYS(NtUserEnumDisplayDevices) {
     bool monitor = c.arg(0) && *gp<u16>(c.arg(0)) != 0;
     u32 cb = *gp<u32>(out);
     put_text(out + 4, monitor ? u"\\\\.\\DISPLAY1\\Monitor0" : u"\\\\.\\DISPLAY1", 32);
-    if (cb >= 0x144) put_text(out + 0x44, monitor ? u"Generic PnP Monitor" : u"PocketNT Display", 128);
+    if (cb >= 0x144) put_text(out + 0x44, monitor ? u"Generic PnP Monitor" : u"Qualcomm(R) Adreno(TM) 830 GPU", 128);
     if (cb >= 0x148) *gp<u32>(out + 0x144) = monitor ? 3 : 5;  // active, attached / attached, primary
-    if (cb >= 0x248) put_text(out + 0x148, monitor ? u"MONITOR\\Default_Monitor" : u"ROOT\\DISPLAY", 128);
-    if (cb >= 0x348) put_text(out + 0x248, u"", 128);
+    if (cb >= 0x248) put_text(out + 0x148, monitor ? u"MONITOR\\Default_Monitor" : u"ACPI\\VEN_QCOM&DEV_F18F", 128);
+    if (cb >= 0x348) put_text(out + 0x248, monitor ? u"" : u"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\Video\\{504E5400-0001-4000-8000-000000000002}\\0000", 128);
     return 0;
 }
 

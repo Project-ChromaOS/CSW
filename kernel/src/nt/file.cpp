@@ -29,6 +29,7 @@
 #include "../win32k/win32k.hpp"
 #include "afd.hpp"
 #include "alpc.hpp"
+#include "cmapi.hpp"
 #include "condrv.hpp"
 #include "android.hpp"
 #include "mount.hpp"
@@ -185,9 +186,8 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
         std::shared_ptr<File> f;
         u64 opened = FILE_OPENED;
         if (d == u"NULL" || d == u"NUL") f = make_fd_file(::open("/dev/null", O_RDWR | O_CLOEXEC), true, Device::Null);
-        // The Plug and Play manager, which cfgmgr32 connects to when it loads: there are no
-        // devices to report, and every request fails.
-        else if (d == u"DEVICEAPI\\CMAPI") f = make_fd_file(-1, false, Device::Null);
+        // The Plug and Play manager (Configuration Manager API), powering Device Manager & SetupAPI.
+        else if (d == u"DEVICEAPI\\CMAPI") f = make_fd_file(-1, false, Device::CmApi);
         // Where it asks to hear of devices that come and go.
         else if (d == u"DEVICEAPI\\CMNOTIFY") attach_endpoint(*(f = make_fd_file(-1, false, Device::CmNotify)), -1);
         else if (d == u"PCWDRV") attach_endpoint(*(f = make_fd_file(-1, false, Device::Pcw)), -1);
@@ -1104,6 +1104,12 @@ NTSYS(NtDeviceIoControlFile) {
         return s;
     }
     if (f->dev == Device::Pcw) return pcw_ioctl(c, f, c.arg32(5), c.arg(6), c.arg32(7), c.arg(8), c.arg32(9));
+    if (f->dev == Device::CmApi) {
+        u64 info = 0;
+        s = cmapi_ioctl(c.arg32(5), c.arg(6), c.arg32(7), c.arg(8), c.arg32(9), info);
+        complete_io(c, c.arg(1), c.arg(4), s, info);
+        return s;
+    }
     if (f->dev == Device::CmNotify) {  // 0x470800 and 0x47080c register, 0x470804 stops; the others wait for news
         u32 code = c.arg32(5);
         PN_TRACE("    device notification request %x", code);

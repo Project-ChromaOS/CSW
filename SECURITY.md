@@ -1,19 +1,13 @@
-# Security
+# Security Policy
 
-## What to expect
+## Security Model
 
-Programs run with the rights of the Android app that hosts them, and nothing more: Android's own sandbox is the boundary.
-Inside it, PocketNT does not enforce Windows' boundaries. File permissions, restricted tokens and app containers are kept but
-not checked, and a browser's sandbox protects less than on Windows. If you give the app access to all files, every
-Windows program has it. Do not use PocketNT to open what you do not trust.
+Windows programs running inside **ChromaOS Subsystem for Windows (CSW)** execute as ordinary Linux processes with the privileges of the invoking user (`$USER`), and nothing more.
 
-## Reporting
+Inside the subsystem, CSW does **not** enforce Windows security boundaries: NTFS ACLs, restricted tokens, integrity levels, and AppContainer sandboxes are emulated for API compatibility rather than enforced as isolation boundaries. Your Linux home directory is mapped to `D:\` by default.
 
-Please report privately, with *Report a vulnerability* on the repository's
-[Security page](https://github.com/everettjf/PocketNT/security), not in a public issue. Of interest are above all:
+**Do not run untrusted Windows executables inside CSW.**
 
-- ways for a Windows program to get more than the app has;
-- ways for another Android app to run programs in PocketNT or to read its files without the user;
-- ways around the check of the downloaded Windows image.
+## Reporting a Vulnerability
 
-That PocketNT does not enforce a boundary listed above is known. Only the latest version gets fixes.
+Please report security issues privately via GitHub's **Report a vulnerability** feature on the [Project-ChromaOS/CSW Security page](https://github.com/Project-ChromaOS/CSW/security) rather than opening a public issue.

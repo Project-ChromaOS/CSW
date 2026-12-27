@@ -9,6 +9,7 @@
 #include <net/if.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -178,7 +179,7 @@ void interface_row(const Interface& i, Row& r) {
     std::string& st = r.part[3];
     st.resize(0x258);
     put<u32>(st, 0, i.index);
-    put_counted(st, 4, i.type == 24 ? u"Software Loopback Interface 1" : u"PocketNT network interface (" + widen(i.name) + u")");
+    put_counted(st, 4, i.type == 24 ? u"Software Loopback Interface 1" : u"ChromaOS Network Interface (" + widen(i.name) + u")");
     put<u32>(st, 520, i.type);
     put<u32>(st, 524, i.type == 24 ? 1 : 2);  // access: loopback, broadcast
     put<u32>(st, 532, 1);                      // a dedicated connection
@@ -203,7 +204,7 @@ void adapter_row(const Interface& i, Row& r) {  // the same interface for GetAda
     std::string& st = r.part[3];
     st.resize(0x238);
     put<u32>(st, 0, i.index);
-    put_counted(st, 4, i.type == 24 ? u"Software Loopback Interface 1" : u"PocketNT network interface (" + widen(i.name) + u")");
+    put_counted(st, 4, i.type == 24 ? u"Software Loopback Interface 1" : u"ChromaOS Network Interface (" + widen(i.name) + u")");
     put<u16>(st, 0x208, static_cast<u16>(i.type));
     put<u32>(st, 0x20C, i.type == 24 ? 1 : 2);
     put<u32>(st, 0x214, 1);  // a dedicated connection

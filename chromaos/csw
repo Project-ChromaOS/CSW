@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# 适用于 ChromaOS 的 Windows 子系统 (ChromaOS Subsystem for Windows / CSW)
+# Unified CLI entrypoint.
+set -euo pipefail
+
+CSW_LIB="${CSW_LIB:-/usr/libexec/chromaos-windows}"
+[ -x "$CSW_LIB/csw-kernel" ] || CSW_LIB="$(cd "$(dirname "$0")" && pwd)"
+
+CSW_DATA="${CSW_DATA:-$HOME/.local/share/chromaos-windows}"
+CSW_ROOT="${CSW_ROOT:-$CSW_DATA/rootfs}"
+CSW_LOG="${CSW_LOG:-$CSW_DATA/csw.log}"
+CSW_SESSION="csw-session-$(id -u)"
+
+mkdir -p "$CSW_DATA"
+
+ensure_guest_files() {
+  if [ -d "$CSW_ROOT/Windows/System32" ] && [ -d "$CSW_LIB/guest" ]; then
+    for f in pntd3d.dll pntd3d64.dll pntaudio.dll pntaudio64.dll pntshell.exe; do
+      if [ -f "$CSW_LIB/guest/$f" ]; then
+        if ! cmp -s "$CSW_LIB/guest/$f" "$CSW_ROOT/Windows/System32/$f" 2>/dev/null; then
+          cp -f "$CSW_LIB/guest/$f" "$CSW_ROOT/Windows/System32/$f"
+        fi
+      fi
+    done
+  fi
+}
+
+cmd="${1:-gui}"
+shift || true
+
+case "$cmd" in
+  gui|manager)
+    exec python3 "$CSW_LIB/csw_manager.py" "$@"
+    ;;
+  probe)
+    exec "$CSW_LIB/csw-gpu" --probe
+    ;;
+  install)
+    IMG="${1:?Usage: csw install <win11_arm64.esd|install.wim|win11.iso> [edition_index]}"
+    IDX="${2:-}"
+    if [ -z "$IDX" ]; then
+      IDX=$("$CSW_LIB/csw-setup" list "$IMG" | awk -F'\t' '$2 == "Professional" && $5 == "12" && $7 == "Client" { print $1; exit }')
+      [ -n "$IDX" ] || IDX=$("$CSW_LIB/csw-setup" list "$IMG" | awk -F'\t' 'NR==1 { print $1 }')
+    fi
+    echo "[CSW] Installing Windows 11 ARM64 (index=$IDX) into $CSW_ROOT ..."
+    "$CSW_LIB/csw-setup" install "$IMG" "$IDX" "$CSW_ROOT"
+    ensure_guest_files
+    echo "[CSW] Installation complete!"
+    ;;
+  desktop)
+    [ -d "$CSW_ROOT/Windows/System32" ] || { echo "[CSW] Windows rootfs not found at $CSW_ROOT. Run 'csw gui' or 'csw install <esd>' first." >&2; exit 1; }
+    ensure_guest_files
+    export POCKETNT_DPI="${POCKETNT_DPI:-192}"
+    export POCKETNT_SCREEN_SIZE="${POCKETNT_SCREEN_SIZE:-1600x1068}"
+    "$CSW_LIB/csw-kernel" --root "$CSW_ROOT" --drive "D=$HOME=ChromaOS" --log "$CSW_LOG" --session "$CSW_SESSION" &
+    KPid=$!
+    trap 'kill "$KPid" 2>/dev/null || true' EXIT INT TERM
+    "$CSW_LIB/csw-display" --socket "$CSW_SESSION" --shell "$@"
+    ;;
+  run)
+    [ -d "$CSW_ROOT/Windows/System32" ] || { echo "[CSW] Windows rootfs not found at $CSW_ROOT." >&2; exit 1; }
+    ensure_guest_files
+    exec "$CSW_LIB/csw-kernel" --root "$CSW_ROOT" --drive "D=$HOME=ChromaOS" --log "$CSW_LOG" "$@"
+    ;;
+  app)
+    [ -d "$CSW_ROOT/Windows/System32" ] || { echo "[CSW] Windows rootfs not found at $CSW_ROOT." >&2; exit 1; }
+    ensure_guest_files
+    export POCKETNT_DPI="${POCKETNT_DPI:-192}"
+    export POCKETNT_SCREEN_SIZE="${POCKETNT_SCREEN_SIZE:-1600x1068}"
+    "$CSW_LIB/csw-kernel" --root "$CSW_ROOT" --drive "D=$HOME=ChromaOS" --log "$CSW_LOG" --session "$CSW_SESSION" &
+    KPid=$!
+    trap 'kill "$KPid" 2>/dev/null || true' EXIT INT TERM
+    "$CSW_LIB/csw-display" --socket "$CSW_SESSION" --shell --run "$@"
+    ;;
+  *)
+    echo "适用于 ChromaOS 的 Windows 子系统 (CSW)"
+    echo "用法:"
+    echo "  csw gui                        打开图形管理中心"
+    echo "  csw probe                      检测 ChromaVK Vulkan GPU 硬件加速兼容性"
+    echo "  csw install <esd|wim|iso>      从本地镜像安装 Windows 11 ARM64 子系统"
+    echo "  csw desktop                    启动完整 Windows 11 桌面 (Ctrl+Alt+P 弹出无缝单窗口)"
+    echo "  csw app <exe> [args...]        在图形会话中启动指定 Windows 应用"
+    echo "  csw run <exe> [args...]        在当前终端直接运行 Windows 控制台/命令行程序"
+    exit 1
+    ;;
+esac

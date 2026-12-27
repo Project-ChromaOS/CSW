@@ -594,8 +594,17 @@ void build_hardware(RegNode& machine) {
     RegNode& sys = ensure(desc, u"System", true);
     set_sz(sys, u"Identifier", u"ARM64 Family 8 Model 0 Revision 0");
     RegNode& bios = ensure(sys, u"BIOS", true);
-    set_sz(bios, u"SystemManufacturer", u"PocketNT");
-    set_sz(bios, u"SystemProductName", u"Android device");
+    set_sz(bios, u"SystemManufacturer", u"Project ChromaOS");
+    std::string model = "ChromaOS Device";
+    if (FILE* mf = std::fopen("/proc/device-tree/model", "re")) {
+        char mb[128] = "";
+        if (size_t mn = std::fread(mb, 1, sizeof(mb) - 1, mf); mn > 0) {
+            while (mn > 0 && (mb[mn - 1] == '\0' || mb[mn - 1] == '\n' || mb[mn - 1] == '\r')) --mn;
+            if (mn > 0) model.assign(mb, mn);
+        }
+        std::fclose(mf);
+    }
+    set_sz(bios, u"SystemProductName", widen(model + " (ChromaOS)"));
     RegNode& cp = ensure(sys, u"CentralProcessor", true);
     for (u32 i = 0; i < g_config.cpus; ++i) {
         RegNode& c = ensure(cp, widen(std::to_string(i)), true);
@@ -1175,6 +1184,63 @@ void registry_init(const std::string& root, const std::u16string& user_sid) {
     ensure(*installer, u"Folders", false);
     ensure(ensure(ensure(*installer, u"UserData", false), u"S-1-5-18", false), u"Patches", false);
 
+    // Disable legacy v1 Perflib DLLs (e.g. perfts.dll / TermService / LSM which block on RPC epmapper);
+    // modern PCW counters (\Device\PcwDrv) remain active for Task Manager and CPU-Z.
+    RegNode* perflib = &machine;
+    for (const char16_t* k : {u"SOFTWARE", u"Microsoft", u"Windows NT", u"CurrentVersion", u"Perflib"})
+        perflib = &ensure(*perflib, k, false);
+    set_dword(*perflib, u"Disable Performance Counters", 1);
+
+    // Ensure drivers\dxgmms2.sys resource PE is reachable so pdh.dll loads the GPU Engine / GPU Memory V2 counter names.
+    {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        const fs::path sys32 = fs::path(root) / "Windows" / "System32";
+        const fs::path dxg_sys = sys32 / "drivers" / "dxgmms2.sys";
+        if (!fs::exists(dxg_sys, ec)) {
+            for (const char* loc : {"zh-CN", "en-US"}) {
+                const fs::path mui = sys32 / loc / "dxgmms2.sys.mui";
+                if (fs::exists(mui, ec)) {
+                    fs::create_directories(sys32 / "drivers" / loc, ec);
+                    fs::create_symlink(fs::path("..") / loc / "dxgmms2.sys.mui", dxg_sys, ec);
+                    fs::create_symlink(fs::path("..") / ".." / loc / "dxgmms2.sys.mui",
+                                       sys32 / "drivers" / loc / "dxgmms2.sys.mui", ec);
+                    break;
+                }
+            }
+        }
+    }
+
+    // Populate Display Adapter driver metadata in Control\Class\{4d36e968-...}\0000 for Device Manager & DX tools.
+    {
+        std::u16string gpu_name = u"ChromaVK Vulkan GPU";
+        std::u16string gpu_prov = u"Project ChromaOS";
+        if (FILE* f = std::fopen("/proc/device-tree/compatible", "rb")) {
+            char buf[512] = {};
+            size_t n = std::fread(buf, 1, sizeof(buf) - 1, f);
+            std::fclose(f);
+            for (size_t i = 0; i < n; ++i) if (buf[i] == '\0') buf[i] = ' ';
+            std::string compat(buf, n);
+            if (compat.find("sm8750") != std::string::npos || compat.find("qcom,sun") != std::string::npos) {
+                gpu_name = u"Qualcomm(R) Adreno(TM) 830 GPU";
+                gpu_prov = u"Qualcomm Incorporated";
+            }
+        }
+        RegNode* disp = &machine;
+        for (const char16_t* k : {u"SYSTEM", u"ControlSet001", u"Control", u"Class",
+                                  u"{4d36e968-e325-11ce-bfc1-08002be10318}", u"0000"})
+            disp = &ensure(*disp, k, false);
+        set_sz(*disp, u"DriverDesc", gpu_name);
+        set_sz(*disp, u"ProviderName", gpu_prov);
+        set_sz(*disp, u"DriverVersion", u"32.0.141.366");
+        set_sz(*disp, u"DriverDate", u"10-16-2026");
+        set_sz(*disp, u"MatchingDeviceId", u"ACPI\\VEN_QCOM&DEV_F18F");
+        set_sz(*disp, u"HardwareInformation.AdapterString", gpu_name);
+        set_sz(*disp, u"HardwareInformation.ChipType", gpu_name);
+        set_sz(*disp, u"HardwareInformation.DacType", u"Qualcomm Internal DAC");
+        set_sz(*disp, u"HardwareInformation.BiosString", u"ChromaVK Vulkan 1.4");
+    }
+
     // Sound: our own driver (driver/audio) instead of the one that needs a sound card's.
     RegNode* drivers = &machine;
     for (const char16_t* k : {u"SOFTWARE", u"Microsoft", u"Windows NT", u"CurrentVersion", u"Drivers32"}) drivers = &ensure(*drivers, k, false);
@@ -1216,8 +1282,8 @@ void registry_init(const std::string& root, const std::u16string& user_sid) {
         return shell;
     };
     RegNode& all = ensure(*classes, u"*", false);
-    to_android(all, u"PocketNT.Open", u"open", chinese ? u"用 Android 应用打开" : u"Open in Android");
-    to_android(all, u"PocketNT.Share", u"share", chinese ? u"用 Android 分享" : u"Share with Android");
+    to_android(all, u"PocketNT.Open", u"open", chinese ? u"用 ChromaOS 应用打开" : u"Open in ChromaOS");
+    to_android(all, u"PocketNT.Share", u"share", chinese ? u"在 ChromaOS 中显示" : u"Reveal in ChromaOS");
     const std::u16string ours = u"\"C:\\Windows\\System32\\pntshell.exe\" ";
     auto command = [&](RegNode& verb, const char16_t* does) {
         RegNode& c = ensure(verb, u"command", false);
@@ -1320,7 +1386,7 @@ void registry_init(const std::string& root, const std::u16string& user_sid) {
     // The image's own name is the one of the machine it was made on.
     for (const char16_t* k : {u"ComputerName", u"ActiveComputerName"}) {
         RegNode& name = ensure(ensure(ensure(ensure(*system, widen(set), false), u"Control", false), u"ComputerName", false), k, false);
-        set_sz(name, u"ComputerName", u"POCKETNT");
+        set_sz(name, u"ComputerName", u"CHROMAOS");
     }
 
     // The user has no password, and nobody can log on from elsewhere.
@@ -1361,8 +1427,8 @@ void registry_init(const std::string& root, const std::u16string& user_sid) {
     RegNode* tcp = system.get();
     for (const std::u16string& k : {widen(set), std::u16string(u"Services"), std::u16string(u"Tcpip"), std::u16string(u"Parameters")})
         tcp = &ensure(*tcp, k, false);
-    set_sz(*tcp, u"Hostname", u"PocketNT");
-    set_sz(*tcp, u"NV Hostname", u"PocketNT");
+    set_sz(*tcp, u"Hostname", u"ChromaOS");
+    set_sz(*tcp, u"NV Hostname", u"ChromaOS");
 
     RegNode& services = ensure(ensure(*system, widen(set), false), u"Services", false);
     for (const char16_t* stack : {u"Tcpip", u"Tcpip6"}) {

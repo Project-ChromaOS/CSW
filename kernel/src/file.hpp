@@ -17,7 +17,7 @@ constexpr u32 FILE_NON_DIRECTORY_FILE = 0x40;
 constexpr u32 FILE_DELETE_ON_CLOSE = 0x1000;
 constexpr u32 FILE_OPEN_FOR_BACKUP_INTENT = 0x4000;
 
-enum class Device : u8 { Disk, Null, Pipe, Console, Random, Ksec, Afd, Nsi, Mount, CmNotify, Pcw, ConDrv, Sound, Android, Mmcss };
+enum class Device : u8 { Disk, Null, Pipe, Console, Random, Ksec, Afd, Nsi, Mount, CmApi, CmNotify, Pcw, ConDrv, Sound, Android, Mmcss };
 
 struct Call;
 struct PipeInstance;

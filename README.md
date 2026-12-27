@@ -1,138 +1,107 @@
-<img src="site/static/icon.svg" width="96" height="96" alt="The PocketNT icon: the Android robot with a window in its body">
+# 适用于 ChromaOS 的 Windows 子系统 (ChromaOS Subsystem for Windows / CSW)
 
-# PocketNT
+**在 ChromaOS ARM64 Linux 桌面系统上免虚拟机原生运行未修改的 Windows 11 ARM64 与 x64 程序，深度集成 ChromaVK (Vulkan 1.4) 硬件加速、PipeWire 音频、Qt6 Wayland 无缝窗口与实时硬件遥测。**
 
-**Run Windows programs on Android: ARM64 natively, x64 with Windows' own translator.**
+> **开源声明**：本项目基于 [everettjf/PocketNT](https://github.com/everettjf/PocketNT)（GPL-3.0）移植并面向 ChromaOS 原生 Linux ARM64 桌面环境（Fedora 45 / KDE Plasma 6 Wayland / Adreno 830）进行大量内核与桌面子系统扩展，遵循 **GNU General Public License v3.0 (GPL-3.0)** 协议发布。本仓库**不包含任何微软 Windows 二进制文件、DLL 或安装镜像**。
 
-PocketNT is a user-mode NT kernel. It loads unmodified Windows programs and Microsoft's own DLLs
-into ordinary Android processes, where ARM64 code runs directly on the phone's CPU, and it answers the
-system calls they make. There is no virtual machine. Programs for Intel and AMD (x64) run too: Windows 11 for Arm brings
-a translator for them, Prism, and PocketNT runs it.
+---
 
-[![Watch the video on YouTube: PocketNT on a Pixel 10 Pro, from the download of Windows to its programs](site/static/images/video.jpg)](https://youtu.be/SWrLO1bKi5s)
+## 实机效果（Xiaomi Pad 8 Pro · Snapdragon 8 Elite · Adreno 830）
 
-![Explorer on a Pixel 10 Pro](site/static/images/explorer.jpg)
-
-| Start | Window switcher |
+| Windows 11 任务管理器（`GPU 0` + 实时温度与显存） | Windows 11 设备管理器（`\Device\DeviceApi\CMApi` 简体中文） |
 | --- | --- |
-| ![The Start menu](site/static/images/start.jpg) | ![The window switcher over Task Manager](site/static/images/switcher.jpg) |
+| ![Windows 11 Task Manager showing GPU 0 Qualcomm Adreno 830 GPU](docs/images/csw-taskmgr-gpu0.png) | ![Windows 11 Device Manager with localized Chinese categories](docs/images/csw-devmgmt-zh.png) |
 
-| LibreOffice Calc, x64 | Audacity 4, x64 |
-| --- | --- |
-| ![LibreOffice Calc for x64 with a table and a chart](site/static/images/calc-x64.jpg) | ![Audacity 4 for x64 plays a track](site/static/images/audacity-x64.jpg) |
+---
 
-![PowerShell on the desktop](site/static/images/powershell.jpg)
+## 核心特性
 
-[Website](https://pocketnt.com) · [Software that runs](https://pocketnt.com/software) · [Discord](https://discord.gg/GJquA7AbEs) · [Telegram](https://t.me/pocketnt) · [Report a problem](https://github.com/everettjf/PocketNT/issues)
+- **原生 Linux ARM64 用户态 NT 内核（`csw-kernel`）**
+  - 采用静态 PIE（`aarch64-linux-musl`）构建并高地址映射（`~0xaaaa...`），完全避开 Windows 128 TB 用户态虚拟地址空间，无需虚拟机或 KVM。
+  - 基于 `seccomp` 拦截 Windows `svc` 系统调用，直接加载官方 Windows 11 ARM64 系统 DLL；x64 程序直接调用 Windows 内置 **Prism** 转译器运行。
+- **ChromaVK / Vulkan 1.4 硬件加速（`csw-gpu` + `pntd3d.dll`）**
+  - 原生实现 **Direct3D 10 / 10.1 / 11 / 11.1**（Feature Level `10_0` / `10_1` / `11_0`、SM4/SM5、曲面细分、计算着色器、BPTC、MSAA）、**Direct2D / DirectWrite / DirectComposition / DXGI / DXCore** 硬件加速。
+  - 完整实现 **WDDM 2.4 DXGK 遥测**（`NtDxgkIsFeatureEnabled`、`NtGdiDdDDIQueryStatistics`、`KMTQAITYPE_GETNODEMETADATA`、`KMTQAITYPE_NODEPERFDATA`、`KMTQAITYPE_ADAPTERPERFDATA`）与 5 组 **GPU PCW 性能计数器**，任务管理器原生显示 `GPU 0`（如 `Qualcomm(R) Adreno(TM) 830 GPU`）、4 引擎图表、专用/共享显存及 Adreno 实时温度。
+- **内核态 PnP 设备树与中文设备管理器（`\Device\DeviceApi\CMApi`）**
+  - 完整实现 Configuration Manager 设备枚举、`SetupDi` 接口属性与 `DEVPKEY_Gpu_*` 扩展，并支持简体中文（`LCID 0x804`）设备分类本地化。
+- **ChromaOS / KDE Plasma 6 Wayland 桌面集成（`csw-display` + `csw_manager.py` + `csw`）**
+  - 原生 Qt6 Wayland 显示前端，支持触控手势、双向剪贴板共享、虚拟键盘（IME）唤起与 `Ctrl+Alt+P` 无缝单窗口弹出；宿主机主目录自动映射为 `D:\`。
+  - 原生 PipeWire / PulseAudio 音频守护进程（`csw-sound`）。
+  - 提供统一命令行工具 `csw` 与图形管理中心，支持从本地或微软官方源下载解包 Windows 11 ARM64 ESD/WIM/ISO。
 
-These pictures are from the app on a Pixel 10 Pro, with an English Windows.
+---
 
-## Status
+## 图形 API 支持矩阵
 
-PocketNT is young: 0.1.0 was its first public version, and many programs will not start yet.
+| 图形 API | 运行方式 | 说明 |
+|---|---|---|
+| **Direct3D 11 / 11.1** | ✅ 硬件加速（Vulkan） | `pntd3d.dll` + DXBC→SPIR-V + `csw-gpu`（FL `10_0` / `10_1` / `11_0`，SM4/SM5） |
+| **Direct3D 10 / 10.1** | ✅ 硬件加速（Vulkan） | 复用 D3D11 Vulkan 渲染管线 |
+| **Direct2D / DirectWrite / DWM / DirectComposition** | ✅ 硬件加速（Vulkan） | Windows 11 桌面、现代应用与浏览器 UI 加速 |
+| **DXGI / DXCore** | ✅ 完整支持 | 硬件适配器枚举、显存预算、任务管理器 `GPU 0` 实时遥测 |
+| **Direct3D 12** | ⚠️ 软件渲染（WARP） | 通过 `d3d10warp.dll` 兼容回退 |
+| **Direct3D 9** | ⚠️ 软件渲染（WARP） | 通过 `d3d10warp.dll` 兼容回退 |
+| **OpenGL（`opengl32.dll`）** | ⚠️ 仅系统内置 1.1 软渲染 | 暂无硬件 ICD（应用可借助 ANGLE/D3D11 后端） |
+| **GDI / GDI+ / User32** | ✅ 完整支持 | 传统 Win32 界面、控件与字体合成 |
 
-It has been tested on one device, a Pixel 10 Pro, with Windows 11 Pro 26H2 (build 26300.10251),
-in English and in Simplified Chinese. We have no other phones to try it on, so this is where
-[your report](https://github.com/everettjf/PocketNT/issues) helps most.
+---
 
-| Area | Works today |
-| --- | --- |
-| Phone | Setup on the phone alone, with the download of Windows; the app in English and Simplified Chinese, touch, programs as Android windows, the phone's files as a drive |
-| Desktop | Icons, wallpaper, Recycle Bin, drag and drop, and a clipboard shared with Android |
-| Shell | PocketNT's own Start menu with search, taskbar, window switcher, notification area and notifications |
-| Folders | Explorer's windows: browse, copy, move, rename, delete, undo, properties, Control Panel |
-| Programs | Microsoft Edge, Firefox, Visual Studio Code, LibreOffice, Paint.NET, VLC, 7-Zip, Notepad++, Git, Node.js, Python and [more](docs/programs.md); Windows' own Notepad, Registry Editor and Task Manager |
-| x64 programs | Through Prism, with Direct3D 11 on the GPU and sound: LibreOffice, Audacity, Obsidian, qBittorrent, RetroArch, ScummVM, Chocolate Doom, MPC-HC, Notepad++, Node.js, Python and [more](docs/programs.md#for-x64) |
-| Frameworks | .NET 10 and .NET Framework 4.8, with WinForms and WPF; PowerShell 5 and 7; Electron; management consoles such as Services and Event Viewer |
-| Installers | Windows Installer packages (MSI), with their entries in Start and in the list of programs |
-| Command line | `cmd.exe` and many of the System32 console tools, in a console window or over adb |
-| System | A user account that logs on, services, `lsass`, local RPC and COM, the phone's time zone |
-| Network | Sockets, DNS, HTTPS and `ping` |
-| Graphics | Direct3D 11 on the phone's GPU through Vulkan; Direct2D, DirectWrite and DirectComposition; Direct3D 9 and 12 on the processor |
-| Sound | Programs play and record through Android's audio |
+## 目录结构
 
-PocketNT runs 64-bit programs: ARM64 ones, and since 0.2.0 also x64 ones, which is new and less tested. Where a program has an
-ARM64 version, take that: it starts faster. 32-bit programs (x86) do not run, and that includes the installers of many 64-bit
-programs. [Programs that work](docs/programs.md) says what to get instead.
+- [`kernel/`](kernel/) — 用户态 NT 内核（`csw-kernel`），含 Linux ARM64 适配、`\Device\DeviceApi\CMApi`、GPU PCW 计数器与 WDDM 2.4 DXGK 遥测
+- [`driver/umd/`](driver/umd/) — Windows 客体 D3D11 用户态驱动（`pntd3d.dll` / `pntd3d64.dll`）
+- [`driver/gpu/`](driver/gpu/) — 宿主 Vulkan 渲染服务（`csw-gpu`）与 DXBC→SPIR-V 转译器
+- [`driver/audio/`](driver/audio/) & [`driver/sound/`](driver/sound/) — WASAPI/Wave 客体驱动与宿主 PipeWire/PulseAudio 服务（`csw-sound`）
+- [`shell/`](shell/) — Windows 桌面外壳（`pntshell.exe`）
+- [`setup/`](setup/) — Windows 11 ARM64 ESD / WIM / ISO 解包安装器（`csw-setup`）
+- [`chromaos/`](chromaos/) — ChromaOS 桌面集成组件（`csw` CLI、`csw-display` Qt6 Wayland 前端、`csw_manager.py` 图形管理中心、桌面入口与构建脚本）
+- [`docs/`](docs/) — 安装指南（[install.md](docs/install.md)）、使用说明（[use.md](docs/use.md)）、架构设计（[architecture.md](docs/architecture.md)）、已测试软件列表（[programs.md](docs/programs.md)）与路线图（[roadmap.md](docs/roadmap.md)）
 
-Not supported yet: Store and other packaged apps (the Windows 11 Start menu, taskbar and Settings are
-such apps), printing, AAC sound, and Windows' own firewall and task scheduler. The
-[roadmap](docs/roadmap.md) says what comes next and lists the known limits.
+---
 
-**On security.** Programs run with the rights of the Android app that hosts them, and nothing more.
-Inside, PocketNT does not enforce Windows' own boundaries: file permissions, restricted tokens and app
-containers are kept but not checked. A browser's sandbox starts, but protects less than it does on
-Windows. Do not use PocketNT to open what you do not trust.
+## 快速构建与使用
 
-## Install
+### 1. 交叉编译内核与 Windows 客体组件（需要 Zig 与 CMake/Ninja）
 
-You need an arm64 phone or tablet with Android 12 or later, about 13 GB of free space, and a license for Windows 11. No computer, no root.
+```bash
+./chromaos/build.sh
+```
 
-1. Download the APK from the [releases](https://github.com/everettjf/PocketNT/releases) and open it on the phone.
-2. Choose the language of Windows, English or Simplified Chinese, and accept Microsoft's terms.
-3. Tap *Download and install*. The app contains no Windows files; it downloads Windows from Microsoft's server, 6.4 GB, checks it and installs it.
+输出产物位于 `build/chromaos/bin/`（`csw-kernel`、`csw-setup`）与 `build/chromaos/guest/`（`pntd3d*.dll`、`pntaudio*.dll`、`pntshell.exe`）。
 
-[Install](docs/install.md) has the details, and what to do if it does not work.
+### 2. 在 ChromaOS ARM64 宿主机编译图形/音频/显示前端
 
-## Use
+```bash
+cmake -S chromaos -B build/host
+cmake --build build/host -j$(nproc)
+```
 
-A tap is a click, a long press a right click. One finger scrolls, two zoom. The keyboard appears when you tap where text goes. The handle
-at the left edge opens a bar with everything else: a window of its own for a program, the phone's storage as a drive, a report
-to copy when something fails.
+需要宿主机安装 `vulkan-devel` 与 `qt6-qtbase-devel`（PipeWire/PulseAudio 音频通过 `dlopen` 动态加载，无需额外开发包）。
 
-[Use](docs/use.md) goes through it, with files, displays, keyboards, and what the app asks of the network.
+### 3. 日常命令
 
-## How it works
+```bash
+csw gui                           # 打开图形管理中心
+csw probe                         # 检测 ChromaVK Vulkan 硬件加速状态
+csw install <win11_arm64.esd>     # 从本地镜像安装 Windows 11 ARM64 子系统
+csw desktop                       # 启动完整 Windows 11 桌面（Ctrl+Alt+P 弹出无缝独立窗口）
+csw app C:\Windows\System32\Taskmgr.exe
+csw run cmd.exe
+```
 
-![PocketNT's architecture, from top to bottom: unmodified programs; Windows' own DLLs; system calls, caught with seccomp; PocketNT with its kernel, drivers and shell; Android with the Linux kernel, Vulkan and AAudio](docs/images/architecture.svg)
+更多细节请参阅 [docs/install.md](docs/install.md) 与 [docs/use.md](docs/use.md)。
 
-- **Loading.** PocketNT maps `ntdll.dll` and the program, sets up what Windows would, and lets
-  Microsoft's own loader do the rest.
-- **x64 programs.** Windows' DLLs have a second view for them, still ARM64 code, and only the program's own code goes through
-  Prism. PocketNT does for Prism what Windows' kernel does.
-- **System calls.** Each `svc` instruction in Windows code raises a signal, and PocketNT serves the
-  call. It reads the call numbers from the DLLs at start, so it is not tied to one Windows build.
-- **Processes.** Every Windows process is an Android process. Windows, registry changes and shared
-  kernel objects live in memory that all of them map.
-- **Memory.** The DLLs that programs have in common are in the phone's memory once.
-- **Shell.** The desktop's icons and folder windows are Microsoft's code. Start, the taskbar and
-  notifications are a small program of PocketNT's own.
-- **Graphics.** Microsoft's Direct3D runtime loads PocketNT's display driver, which draws with the
-  phone's Vulkan driver. Without a GPU, Microsoft's software renderer (WARP) takes over.
+---
 
-[docs/architecture.md](docs/architecture.md) goes through each part.
+## 已知限制与安全提示
 
-## Documentation
+- 仅支持 **64 位程序**（ARM64 原生及通过 Prism 运行的 x64 程序），不支持 32 位（x86）程序及 32 位安装器。
+- 暂不支持微软商店 UWP/MSIX 打包应用（如新版开始菜单/设置）、打印、Windows 防火墙与任务计划程序。
+- **安全边界**：Windows 程序以当前 Linux 用户权限运行；子系统内部不强制实施 Windows ACL、受限令牌或应用容器沙箱，请勿运行不可信程序。详见 [SECURITY.md](SECURITY.md)。
 
-Also on [pocketnt.com](https://pocketnt.com/docs/install), with a [blog](https://pocketnt.com/blog).
+---
 
-- [Install](docs/install.md) and [use](docs/use.md)
-- [Programs that work](docs/programs.md): what was tried, where to get it, how to install it; also as [a list to search](https://pocketnt.com/software)
-- [The Windows image](docs/windows-image.md): where to get it, which files work
-- [Architecture](docs/architecture.md): how each part works
-- [Development](docs/development.md): build, run from a shell, debug, test
-- [Roadmap](docs/roadmap.md): what is done, what comes next, known limits
-- [Changelog](CHANGELOG.md)
-- [Contributing](CONTRIBUTING.md) and [security](SECURITY.md)
+## 许可证与上游致谢
 
-## Clean room
-
-PocketNT is original work, written from public documentation, public structure layouts, and
-observation of what Windows programs ask for at run time. It contains no Microsoft code.
-
-## Thanks
-
-To [iDroid](https://github.com/tiann/iDroid), which runs iOS on Android. It showed that another system's programs can run
-natively on a phone, on a kernel made for them, and gave us the idea for PocketNT. The code here is our own.
-
-## License
-
-[GPL-3.0](LICENSE). You may use, study, change and share PocketNT; what you distribute that is built on it has to be
-under the same license, with its source. The license covers PocketNT only. Windows and the programs you run have
-their own.
-
-PocketNT is an independent project, not affiliated with or endorsed by Microsoft or Google. Windows is a trademark of
-Microsoft, Android of Google.
-
-The Android robot in the icon is reproduced or modified from work created and shared by Google and used according to
-terms described in the [Creative Commons 3.0 Attribution License](https://creativecommons.org/licenses/by/3.0/).
+- **许可证**：[GNU General Public License v3.0 (GPL-3.0)](LICENSE)。
+- **上游致谢**：衷心感谢 [everettjf/PocketNT](https://github.com/everettjf/PocketNT) 及其贡献者奠定的用户态 NT 内核、DXBC→SPIR-V 编译器与 ARM64/x64 Prism 运行时基础。本项目保留原著作权与 GPL-3.0 许可条款，并在此基础上开发了面向 ChromaOS / Linux ARM64 桌面的完整子系统实现。

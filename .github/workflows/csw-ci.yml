@@ -1,0 +1,44 @@
+name: CSW CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check repository cleanliness
+        run: |
+          python3 scripts/check_tree.py
+          bash -n chromaos/csw
+          bash -n chromaos/build.sh
+          python3 -m py_compile chromaos/csw_manager.py
+
+  build-cross:
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Ninja and Zig
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq ninja-build cmake
+          pip install --break-system-packages ziglang==0.14.0 || pip install --break-system-packages ziglang
+          printf '#!/bin/sh\nexec python3 -m ziglang "$@"\n' | sudo tee /usr/local/bin/zig >/dev/null
+          sudo chmod +x /usr/local/bin/zig
+          zig version
+      - name: Build csw-kernel, csw-setup, and Windows guest drivers
+        run: ./chromaos/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: csw-cross-artifacts
+          path: build/chromaos
+          retention-days: 7

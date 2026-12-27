@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=ChromaOS Subsystem for Windows
+Name[zh_CN]=适用于 ChromaOS 的 Windows 子系统
+GenericName=Windows 11 ARM64 Subsystem
+GenericName[zh_CN]=Windows 11 ARM64 原生子系统
+Comment=Run unmodified Windows 11 ARM64 and x64 programs natively on ChromaOS with ChromaVK GPU acceleration
+Comment[zh_CN]=在 ChromaOS 上免虚拟机原生运行 Windows 11 ARM64 与 x64 程序（支持 ChromaVK 硬件加速与无缝窗口）
+Exec=/usr/bin/csw gui
+Icon=computer
+Terminal=false
+Categories=System;Utility;
+Keywords=Windows;NT;PocketNT;CSW;EXE;ARM64;
+StartupWMClass=chromaos-subsystem-windows

@@ -252,7 +252,7 @@ int g_ctl = -1;                        // in a child: the control socket to the 
 // own name, or the one files need to be unpacked from an app.
 std::string gpu_program() {
     std::string dir = g_self.substr(0, g_self.rfind('/') + 1);
-    for (const char* name : {"pntgpu", "libpntgpu.so"})
+    for (const char* name : {"csw-gpu", "pntgpu", "libpntgpu.so"})
         if (access((dir + name).c_str(), X_OK) == 0) return dir + name;
     return {};
 }

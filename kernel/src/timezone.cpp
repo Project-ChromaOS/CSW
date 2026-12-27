@@ -1,6 +1,11 @@
 #include "timezone.hpp"
 
+#ifdef __ANDROID__
 #include <sys/system_properties.h>
+#else
+#include <unistd.h>
+#include <cstdio>
+#endif
 
 #include <cstdlib>
 #include <cstring>
@@ -165,9 +170,29 @@ constexpr Places kPlaces[] = {
 
 std::string host_zone() {
     if (const char* tz = std::getenv("TZ"); tz && *tz) return tz[0] == ':' ? tz + 1 : tz;
+#ifdef __ANDROID__
     char value[PROP_VALUE_MAX] = "";
     __system_property_get("persist.sys.timezone", value);
     return value;
+#else
+    char link[256] = "";
+    ssize_t n = ::readlink("/etc/localtime", link, sizeof(link) - 1);
+    if (n > 0) {
+        link[n] = '\0';
+        if (const char* zi = std::strstr(link, "zoneinfo/")) return zi + 9;
+    }
+    if (FILE* f = std::fopen("/etc/timezone", "re")) {
+        char buf[128] = "";
+        if (std::fgets(buf, sizeof(buf), f)) {
+            std::fclose(f);
+            size_t len = std::strlen(buf);
+            while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r' || buf[len - 1] == ' ')) --len;
+            return std::string(buf, len);
+        }
+        std::fclose(f);
+    }
+    return {};
+#endif
 }
 
 const char* zone_of(const std::string& place) {

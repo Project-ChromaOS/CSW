@@ -1,44 +1,65 @@
-# Install
+# 安装与部署指南（ChromaOS / ARM64 Linux）
 
-PocketNT needs nothing but the phone: no computer, no adb, no root.
+## 系统要求
 
-## What you need
+- **架构与内核**：ARM64（AArch64）Linux，支持 48 位虚拟地址空间与 `seccomp`（推荐 ChromaOS / Fedora 45 ARM64，Linux 6.12+ / 7.4）。
+- **图形驱动**：支持 Vulkan 1.1+（推荐 ChromaVK / Mesa Turnip Vulkan 1.4）以启用 D3D10/D3D11 硬件加速；无 Vulkan 时自动回退到 WARP 软件渲染。
+- **磁盘空间**：约 13–15 GB 可用空间用于存放 Windows 11 ARM64 系统根文件系统（默认 `~/.local/share/chromaos-windows/rootfs`）。
+- **Windows 镜像**：需自备合法的 Windows 11 ARM64 官方 `.esd` / `.wim` / `.iso` 镜像（本仓库不包含任何微软二进制文件）。
 
-- An **arm64 phone or tablet with Android 12 or later**. Android's settings say which version it is, under *About phone*.
-- About **13 GB of free space**. The download is 6.4 GB of it.
-- A **license for Windows 11**.
+---
 
-Phones with memory pages of 16 KB cannot run Windows; the app says so when it starts. The graphics are drawn with the phone's GPU if it
-fits, and with the processor if not. The app finds out by itself.
+## 从源码构建
 
-The app contains no Windows files. It gets them from Microsoft.
+### 1. 交叉编译核心二进制与 Windows 客体驱动
 
-## Step by step
+需要 `zig`（推荐 0.14+）、`cmake` 与 `ninja`：
 
-1. Download the APK from the [releases](https://github.com/everettjf/PocketNT/releases) and open it on the phone.
-   Android asks first whether your browser may install apps.
-2. Choose the language of Windows, English or Simplified Chinese, and accept Microsoft's terms.
-3. Tap *Download and install*. The app downloads Windows from Microsoft's server, checks it and installs it. You can
-   use other apps meanwhile, and a download that was interrupted goes on where it stopped.
+```bash
+./chromaos/build.sh
+```
 
-If you would rather download on a computer, *Copy link* has the address, and *Choose file* takes the file.
-[The Windows image](windows-image.md) has the details.
+完成后将生成：
+- `build/chromaos/bin/csw-kernel`（静态 PIE 用户态 NT 内核）
+- `build/chromaos/bin/csw-setup`（Windows ESD/WIM/ISO 安装工具）
+- `build/chromaos/guest/{pntd3d.dll,pntd3d64.dll,pntaudio.dll,pntaudio64.dll,pntshell.exe}`
 
-The first start of the desktop takes longer, since Windows creates its accounts then.
+### 2. 在 ARM64 宿主机编译图形、音频与 Qt6 显示前端
 
-## Afterwards
+在 ChromaOS / Fedora 45 ARM64 宿主机安装依赖并编译：
 
-- [How to use it](use.md): touch, keyboard, files, windows of their own
-- [Programs that work](programs.md), and how to install each. The website has [a list to search](https://pocketnt.com/software)
-- Take a program's ARM64 version where there is one, else the x64 one. 32-bit programs do not run
+```bash
+sudo dnf install -y gcc-c++ cmake vulkan-devel qt6-qtbase-devel
+cmake -S chromaos -B build/host
+cmake --build build/host -j$(nproc)
+```
 
-## Update
+完成后将生成 `build/host/csw-gpu`、`build/host/csw-sound` 与 `build/host/csw-display`。
 
-Install the new APK over the old one. Windows, your programs and your files stay. The [changelog](../CHANGELOG.md) says when something new
-needs *Install Windows again*.
+### 3. 安装到系统目录
 
-## If it does not work
+```bash
+sudo install -d /usr/libexec/chromaos-windows/guest
+sudo install -m 0755 build/chromaos/bin/csw-kernel build/chromaos/bin/csw-setup /usr/libexec/chromaos-windows/
+sudo install -m 0755 build/host/csw-gpu build/host/csw-sound build/host/csw-display /usr/libexec/chromaos-windows/
+sudo install -m 0644 build/chromaos/guest/* /usr/libexec/chromaos-windows/guest/
+sudo install -m 0755 chromaos/csw_manager.py /usr/libexec/chromaos-windows/csw_manager.py
+sudo install -m 0755 chromaos/csw /usr/bin/csw
+sudo install -m 0644 chromaos/chromaos-subsystem-windows.desktop /usr/share/applications/
+```
 
-*Help and feedback* → *Report a problem* → *Save and open GitHub* puts a log into the phone's `Download/PocketNT` folder and opens the page for
-a new [issue](https://github.com/everettjf/PocketNT/issues/new/choose): attach the file there. PocketNT is developed on one phone, a Pixel 10 Pro, so reports from others help most.
-Nothing is sent by itself.
+---
+
+## 初始化 Windows 11 ARM64 子系统
+
+方式一（图形界面）：在应用启动器打开 **「适用于 ChromaOS 的 Windows 子系统」** 或终端运行 `csw gui`，选择下载或导入本地 Windows 11 ARM64 镜像完成安装。
+
+方式二（命令行）：
+
+```bash
+# 检测 Vulkan 硬件加速支持
+csw probe
+
+# 从本地官方 ESD/WIM/ISO 安装
+csw install /path/to/Windows11_ARM64.esd
+```

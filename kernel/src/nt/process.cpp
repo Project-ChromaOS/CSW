@@ -477,6 +477,24 @@ NTSYS(NtRaiseException) {
     std::memcpy(&ctx, gp<void>(c.arg(1)), sizeof(ctx));
     bool first_chance = c.flag(2);
     if (g_ec && rec.ExceptionCode == 0x40000038) rec.ExceptionCode = 0x80000003;  // STATUS_EMULATION_BREAKPOINT
+    if (rec.ExceptionCode == 0x40010006 && rec.NumberParameters >= 2 && rec.ExceptionInformation[1]) {
+        const u64 n = std::min<u64>(rec.ExceptionInformation[0], 512);
+        std::string s(gp<const char>(rec.ExceptionInformation[1]), n);
+        while (!s.empty() && (s.back() == '\0' || s.back() == '\r' || s.back() == '\n')) s.pop_back();
+        PN_INFO("[dbg] %s", s.c_str());
+    } else if (rec.ExceptionCode == 0x4001000A && rec.NumberParameters >= 2 && rec.ExceptionInformation[1]) {
+        const u64 n = std::min<u64>(rec.ExceptionInformation[0], 512);
+        std::u16string ws(gp<const char16_t>(rec.ExceptionInformation[1]), n);
+        while (!ws.empty() && (ws.back() == 0 || ws.back() == u'\r' || ws.back() == u'\n')) ws.pop_back();
+        PN_INFO("[dbg] %s", narrow(ws).c_str());
+    }
+    if (rec.ExceptionCode == 0xC015000F || rec.ExceptionCode == 0xC0150010 || rec.ExceptionCode == 0xC0150014) {
+        // STATUS_SXS_{EARLY,INVALID}_DEACTIVATION / CORRUPT_ACTIVATION_STACK: non-fatal SxS warnings (e.g. mmc.exe/dmocx.dll)
+        PN_INFO("[exception] ignoring non-fatal SxS exception 0x%08x at %llx", rec.ExceptionCode,
+                (unsigned long long)rec.ExceptionAddress);
+        load_context(c, ctx);
+        return st::SUCCESS;
+    }
     if (!first_chance) {
         logf("[exception] unhandled exception %08x at %llx, terminating", rec.ExceptionCode,
              (unsigned long long)rec.ExceptionAddress);

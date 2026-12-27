@@ -58,7 +58,42 @@ bool have_gpu() {
 u32 display_luid() { return have_gpu() ? kGpuLuidLow : kLuidLow; }
 bool is_adapter(u32 h) { return h == kAdapter || (h == kGpu && have_gpu()); }
 bool is_luid(const u32* luid) { return luid[1] == kLuidHigh && (luid[0] == kLuidLow || (luid[0] == kGpuLuidLow && have_gpu())); }
-const char16_t* adapter_name(bool gpu) { return gpu ? u"PocketNT Graphics (Vulkan)" : u"Microsoft Basic Render Driver"; }
+
+struct GpuIdentity {
+    std::u16string name;
+    std::u16string chip;
+    u32 vendor;
+    u32 device;
+};
+
+const GpuIdentity& gpu_identity() {
+    static const GpuIdentity id = [] {
+        GpuIdentity out{u"ChromaVK Vulkan GPU", u"ChromaVK Vulkan 1.4", 0x5143, 0xF18F};
+        if (FILE* f = std::fopen("/proc/device-tree/compatible", "rb")) {
+            char buf[512] = {};
+            size_t n = std::fread(buf, 1, sizeof(buf) - 1, f);
+            std::fclose(f);
+            for (size_t i = 0; i < n; ++i)
+                if (buf[i] == '\0') buf[i] = ' ';
+            std::string compat(buf, n);
+            if (compat.find("sm8750") != std::string::npos || compat.find("qcom,sun") != std::string::npos) {
+                out.name = u"Qualcomm(R) Adreno(TM) 830 GPU";
+                out.chip = u"Qualcomm(R) Adreno(TM) 830";
+                out.vendor = 0x5143;
+                out.device = 0xF18F;
+            } else if (compat.find("qcom,") != std::string::npos) {
+                out.name = u"Qualcomm(R) Adreno(TM) GPU (ChromaVK)";
+                out.chip = u"Qualcomm(R) Adreno(TM)";
+                out.vendor = 0x5143;
+                out.device = 0xF18F;
+            }
+        }
+        return out;
+    }();
+    return id;
+}
+
+const char16_t* adapter_name(bool gpu) { return gpu ? gpu_identity().name.c_str() : u"Microsoft Basic Render Driver"; }
 constexpr u32 kTarget = 0x100;  // the display's number
 // The display shows 60 pictures a second, by the clock: there is no other sign of the real one here.
 constexpr u64 kPicture = 1'000'000'000 / 60;
@@ -68,8 +103,8 @@ u64 display_clock() {
     clock_gettime(CLOCK_MONOTONIC, &t);
     return u64(t.tv_sec) * 1'000'000'000 + u64(t.tv_nsec);
 }
-// {vendor, device}
-constexpr u32 kIds[2][2] = {{0x1414, 0x8C}, {0x1010, 0x4E54}};
+u32 adapter_vendor(bool gpu) { return gpu ? gpu_identity().vendor : 0x1414; }
+u32 adapter_device(bool gpu) { return gpu ? gpu_identity().device : 0x008C; }
 
 void put(u64 at, std::u16string_view v) {
     std::memcpy(gp<void>(at), v.data(), v.size() * 2);
@@ -180,27 +215,35 @@ NTSYS(NtGdiDdDDIQueryAdapterInfo) {
         return st::SUCCESS;
     case 1:  // UMDRIVERNAME {version, name[260]}
         if (size < 0x20C) return st::BUFFER_TOO_SMALL;
-        if (gpu && *gp<u32>(data) > 2) return 0xC000000F;  // for Direct3D 10 and 11 only. STATUS_NO_SUCH_FILE
-        put(data + 4, gpu ? u"C:\\Windows\\System32\\pntd3d.dll" : u"C:\\Windows\\System32\\d3d10warp.dll");
+        // D3D10/11 (version 0..2) uses ChromaVK hardware UMD (pntd3d.dll);
+        // D3D12 (version 3) gracefully exposes WARP so DXCore D3D12_GRAPHICS recognizes our hardware adapter.
+        if (gpu && *gp<u32>(data) > 3) return 0xC000000F;
+        put(data + 4, (gpu && *gp<u32>(data) <= 2) ? u"C:\\Windows\\System32\\pntd3d.dll" : u"C:\\Windows\\System32\\d3d10warp.dll");
         return st::SUCCESS;
-    case 3:  // GETSEGMENTSIZE {dedicated video, dedicated system, shared}
+    case 3: {  // GETSEGMENTSIZE {dedicated video, dedicated system, shared}
         if (size < 0x18) return st::BUFFER_TOO_SMALL;
-        gp<u64>(data)[0] = gp<u64>(data)[1] = 0;
-        gp<u64>(data)[2] = u64(sysconf(_SC_PHYS_PAGES)) * 4096 / 2;
+        const u64 phys = u64(sysconf(_SC_PHYS_PAGES)) * 4096;
+        gp<u64>(data)[0] = gpu ? std::min<u64>(phys / 4, 4ull << 30) : 0;
+        gp<u64>(data)[1] = 0;
+        gp<u64>(data)[2] = phys / 2;
         return st::SUCCESS;
+    }
     case 5:  // FLIPQUEUEINFO {frames in the hardware, in software, flags}
         if (size < 12) return st::BUFFER_TOO_SMALL;
         gp<u32>(data)[0] = 1;
         gp<u32>(data)[1] = 3;
         gp<u32>(data)[2] = 0;
         return st::SUCCESS;
-    case 8: case 54:  // ADAPTERREGISTRYINFO {adapter, bios, dac, chip: [260]}
+    case 8: case 54:  // ADAPTERREGISTRYINFO {adapter[260], bios[260], dac[260], chip[260]}
         if (size < 0x820) return st::BUFFER_TOO_SMALL;
         std::memset(gp<void>(data), 0, 0x820);
         put(data, adapter_name(gpu));
+        put(data + 0x208, gpu ? u"ChromaVK Vulkan 1.4" : u"Microsoft Basic Render");
+        put(data + 0x410, gpu ? u"Qualcomm Internal DAC" : u"Internal");
+        put(data + 0x618, gpu ? gpu_identity().chip.c_str() : u"Microsoft Basic Render Driver");
         return st::SUCCESS;
     case 11: case 55: return number(0);     // CHECKDRIVERUPDATESTATUS: no driver is being replaced
-    case 13: case 56: return number(gpu ? 1105 : 2000);  // DRIVERVERSION: WDDM 1.1 goes with Direct3D 11.0's driver interface, 2.0 with WARP's
+    case 13: case 56: return number(2400);  // DRIVERVERSION: WDDM 2.4 (enables DXCore D3D12+D3D11 + temperature/telemetry)
     case 15: case 57: return number(gpu ? 0x3 : 0x5);   // ADAPTERTYPE: renders, and shows or is software
     case 17:  // WDDM_1_2_CAPS {preemption of graphics and of compute, flags: 0x20 software bitmaps}
         if (size < 12) return st::BUFFER_TOO_SMALL;
@@ -220,15 +263,82 @@ NTSYS(NtGdiDdDDIQueryAdapterInfo) {
         if (size < 0x50) return st::BUFFER_TOO_SMALL;
         put(data, gpu ? u"{504E5400-0001-4000-8000-000000000002}" : u"{504E5400-0001-4000-8000-000000000001}");
         return st::SUCCESS;
-    case 61: case 62:  // NODEPERFDATA, ADAPTERPERFDATA: no clocks or temperatures to tell
+    case 61: {  // KMTQAITYPE_NODEPERFDATA {NodeOrdinal@0, PhysicalAdapterIndex@4, Frequency@8, MaxFrequency@16, MaxFrequencyOC@24, Voltage@32, VoltageMax@36, VoltageMaxOC@40, MaxTransitionLatency@48}
         std::memset(gp<void>(data), 0, size);
+        if (gpu && size >= 32) {
+            auto rd_u64 = [](const char* path) -> u64 {
+                FILE* f = std::fopen(path, "r");
+                if (!f) return 0;
+                unsigned long long v = 0;
+                if (std::fscanf(f, "%llu", &v) != 1) v = 0;
+                std::fclose(f);
+                return static_cast<u64>(v);
+            };
+            const u64 cur = rd_u64("/sys/class/devfreq/3d00000.gpu/cur_freq");
+            const u64 mx  = rd_u64("/sys/class/devfreq/3d00000.gpu/max_freq");
+            *gp<u64>(data + 8)  = cur ? cur : 160000000ull;
+            *gp<u64>(data + 16) = mx ? mx : 1100000000ull;
+            *gp<u64>(data + 24) = mx ? mx : 1100000000ull;
+        }
         return st::SUCCESS;
+    }
+    case 62: {  // KMTQAITYPE_ADAPTERPERFDATA {PhysIdx@0, MemFreq@8, MaxMemFreq@16, MaxMemFreqOC@24, MemBW@32, PcieBW@40, FanRPM@48, Power@52, Temp(0.1C)@56, PowerState@60}
+        std::memset(gp<void>(data), 0, size);
+        if (gpu && size >= 60) {
+            static const std::string thermal_path = [] {
+                for (int i = 0; i < 64; ++i) {
+                    char tp[64];
+                    std::snprintf(tp, sizeof(tp), "/sys/class/thermal/thermal_zone%d/type", i);
+                    FILE* f = std::fopen(tp, "r");
+                    if (!f) continue;
+                    char buf[64] = {};
+                    size_t n = std::fread(buf, 1, sizeof(buf) - 1, f);
+                    std::fclose(f);
+                    std::string s(buf, n);
+                    if (s.find("gpuss0") != std::string::npos || s.find("gpu") != std::string::npos) {
+                        char dp[64];
+                        std::snprintf(dp, sizeof(dp), "/sys/class/thermal/thermal_zone%d/temp", i);
+                        return std::string(dp);
+                    }
+                }
+                return std::string();
+            }();
+            if (!thermal_path.empty()) {
+                if (FILE* f = std::fopen(thermal_path.c_str(), "r")) {
+                    long mc = 0;
+                    if (std::fscanf(f, "%ld", &mc) == 1 && mc > 0)
+                        *gp<u32>(data + 56) = static_cast<u32>(mc / 100);  // tenths of °C
+                    std::fclose(f);
+                }
+            }
+        }
+        return st::SUCCESS;
+    }
     case 65: case 66:  // DRIVER_DESCRIPTION
         if (size < 0x2000) return st::BUFFER_TOO_SMALL;
         put(data, adapter_name(gpu));
         return st::SUCCESS;
+    case 25: {  // KMTQAITYPE_GETNODEMETADATA {NodeOrdinalAndAdapterIndex@0, EngineType@4, FriendlyName[32]@8, Flags@0x48, ...} (78 bytes)
+        if (size < 0x4E) return st::BUFFER_TOO_SMALL;
+        const u32 node_idx = *gp<u32>(data) & 0xFFFFu;
+        std::memset(gp<void>(data + 4), 0, size - 4);
+        u32 etype = 1;  // DXGK_ENGINE_TYPE_3D
+        const char16_t* ename = u"3D";
+        if (gpu) {
+            switch (node_idx) {
+            case 0: etype = 1; ename = u"3D"; break;
+            case 1: etype = 6; ename = u"Copy"; break;
+            case 2: etype = 2; ename = u"Video Decode"; break;
+            case 3: etype = 3; ename = u"Video Encode"; break;
+            default: etype = 0; ename = u"Compute"; break;
+            }
+        }
+        *gp<u32>(data + 4) = etype;
+        put(data + 8, ename);
+        return st::SUCCESS;
+    }
     // What later driver models can do besides, overlays and flips: none of it.
-    case 19: case 20: case 22: case 23: case 25: case 27: case 28: case 38: case 39: case 40: case 43: case 44: case 45: case 46:
+    case 19: case 20: case 22: case 23: case 27: case 28: case 38: case 39: case 40: case 43: case 44: case 45: case 46:
     case 58: case 59: case 68: case 70: case 71: case 72: case 73: case 74: case 75: case 76: case 77: case 80: case 81:
         std::memset(gp<void>(data), 0, size);
         return st::SUCCESS;
@@ -237,8 +347,8 @@ NTSYS(NtGdiDdDDIQueryAdapterInfo) {
     case 31:                                // PHYSICALADAPTERDEVICEIDS {index, vendor, device, ...}
         if (size < 0x1C) return st::BUFFER_TOO_SMALL;
         std::memset(gp<void>(data + 4), 0, 0x18);
-        gp<u32>(data)[1] = kIds[gpu][0];
-        gp<u32>(data)[2] = kIds[gpu][1];
+        gp<u32>(data)[1] = adapter_vendor(gpu);
+        gp<u32>(data)[2] = adapter_device(gpu);
         return st::SUCCESS;
     }
     PN_INFO("[dxgk] adapter info %u (%u bytes) is not known", type, size);
@@ -314,24 +424,25 @@ NTSYS(NtUserDisplayConfigGetDeviceInfo) {
         if (size < 0x1A4) return st::INVALID_PARAMETER;
         std::memset(gp<void>(p + 0x14), 0, 0x1A4 - 0x14);
         *gp<u32>(p + 0x18) = 0x80000000;
-        put(p + 0x24, u"PocketNT Display");
+        put(p + 0x24, u"ChromaOS Display");
         return st::SUCCESS;
     case 4:  // GET_ADAPTER_NAME
         if (size < 0x114) return st::INVALID_PARAMETER;
-        put(p + 0x14, gpu ? u"\\\\?\\ROOT#PocketNT#0000" : u"\\\\?\\ROOT#BasicRender#0000");
+        put(p + 0x14, gpu ? u"\\\\?\\ACPI#VEN_QCOM&DEV_F18F#0000" : u"\\\\?\\ROOT#BasicRender#0000");
         return st::SUCCESS;
     case 9:  // GET_ADVANCED_COLOR_INFO {flags, encoding: RGB, bits a channel}
         if (size < 0x20) return st::INVALID_PARAMETER;
         gp<u32>(p + 0x14)[0] = gp<u32>(p + 0x14)[1] = 0;
         gp<u32>(p + 0x14)[2] = 8;
         return st::SUCCESS;
+    case -2:
     case -21:  // to DXGI: the adapter, first as the one that shows, then as the one that draws
         if (size < 0x808) return st::INVALID_PARAMETER;
         std::memset(gp<void>(p + 0x14), 0, size - 0x14);
         for (u64 at : {p + 0x14, p + 0x340}) {  // {bus, vendor, device, subsystem x 2, revision, driver model, name}
-            gp<u32>(at)[1] = kIds[gpu][0];
-            gp<u32>(at)[2] = kIds[gpu][1];
-            gp<u32>(at)[6] = gpu ? 1105 : 2000;
+            gp<u32>(at)[1] = adapter_vendor(gpu);
+            gp<u32>(at)[2] = adapter_device(gpu);
+            gp<u32>(at)[6] = 2000;
             put(at + 0x1C, adapter_name(gpu));
         }
         if (gp<u32>(p + 8)[0] == display_luid() && gp<u32>(p + 8)[2] == 0) {  // and its display, or there is no IDXGIOutput
@@ -463,17 +574,22 @@ NTSYS(NtGdiDdDDIUnlock2) { return st::SUCCESS; }
 NTSYS(NtGdiDdDDIQueryVideoMemoryInfo) {
     u64 p = c.arg(0);
     if (!p || !is_adapter(*gp<u32>(p + 8))) return st::INVALID_PARAMETER;
-    u64 total = u64(sysconf(_SC_PHYS_PAGES)) * 4096 / 2, used = 0;
+    const bool gpu = *gp<u32>(p + 8) == kGpu;
+    const u64 phys = u64(sysconf(_SC_PHYS_PAGES)) * 4096;
+    const u64 ded_total = gpu ? std::min<u64>(phys / 4, 4ull << 30) : 0;
+    const u64 shared_total = phys / 2;
+    u64 used = 0;
     {
         std::lock_guard lk(g_mu);
         for (auto& [h, o] : g_objects)
             if (o->type == Object::Allocation) used += o->size;
     }
-    bool shared = *gp<u32>(p + 0xC) == 1;  // the adapter has no memory of its own
-    gp<u64>(p + 0x10)[0] = shared ? total : 0;
-    gp<u64>(p + 0x10)[1] = shared ? used : 0;
+    const bool shared = *gp<u32>(p + 0xC) == 1;
+    const u64 budget = shared ? shared_total : ded_total;
+    gp<u64>(p + 0x10)[0] = budget;
+    gp<u64>(p + 0x10)[1] = std::min(used, budget);
     gp<u64>(p + 0x10)[2] = 0;
-    gp<u64>(p + 0x10)[3] = shared ? total / 2 : 0;
+    gp<u64>(p + 0x10)[3] = budget / 2;
     return st::SUCCESS;
 }
 
@@ -788,11 +904,127 @@ NTSYS(NtGdiDdDDIEscape) {
     return st::NOT_SUPPORTED;
 }
 
-// D3DKMT_ISFEATUREENABLED {hAdapter, FeatureId, Result {Version:16, flags:16}}
+// D3DKMT_ISFEATUREENABLED {hAdapter:32, FeatureId:32, Result {Version:16, flags:16}}
 NTSYS(NtDxgkIsFeatureEnabled) {
-    if (!c.arg(0)) return st::INVALID_PARAMETER;
-    *gp<u32>(c.arg(0) + 8) = 0;
+    u64 p = c.arg(0);
+    if (!p) return st::INVALID_PARAMETER;
+    const u32 fid = *gp<u32>(p + 4);
+    if (fid == 0x10000000u) {  // Physical adapter / node / segment QueryStatistics extensions (used by DXCore)
+        *gp<u16>(p + 8) = 1;   // Version = 1
+        *gp<u16>(p + 10) = 1;  // Enabled = 1
+    } else {
+        *gp<u32>(p + 8) = 0;
+    }
     return st::SUCCESS;
+}
+
+namespace {
+u32 read_gpu_temp_tenths() {
+    static const std::string thermal_path = [] {
+        for (int i = 0; i < 64; ++i) {
+            char tp[64];
+            std::snprintf(tp, sizeof(tp), "/sys/class/thermal/thermal_zone%d/type", i);
+            FILE* f = std::fopen(tp, "r");
+            if (!f) continue;
+            char buf[64] = {};
+            size_t n = std::fread(buf, 1, sizeof(buf) - 1, f);
+            std::fclose(f);
+            std::string s(buf, n);
+            if (s.find("gpuss0") != std::string::npos || s.find("gpu") != std::string::npos) {
+                char dp[64];
+                std::snprintf(dp, sizeof(dp), "/sys/class/thermal/thermal_zone%d/temp", i);
+                return std::string(dp);
+            }
+        }
+        return std::string();
+    }();
+    if (!thermal_path.empty()) {
+        if (FILE* f = std::fopen(thermal_path.c_str(), "r")) {
+            long mc = 0;
+            if (std::fscanf(f, "%ld", &mc) == 1 && mc > 0) {
+                std::fclose(f);
+                return static_cast<u32>(mc / 100);  // tenths of °C
+            }
+            std::fclose(f);
+        }
+    }
+    return 0;
+}
+
+u64 gpu_node_running_time_100ns(u32 node) {
+    static std::mutex mu;
+    static u64 last_ns = 0, acc_3d = 0, acc_copy = 0;
+    std::lock_guard lk(mu);
+    const u64 now = display_clock();
+    if (last_ns != 0 && now > last_ns) {
+        const u64 dt_100ns = (now - last_ns) / 100;
+        auto rd_u64 = [](const char* path) -> u64 {
+            FILE* f = std::fopen(path, "r");
+            if (!f) return 0;
+            unsigned long long v = 0;
+            if (std::fscanf(f, "%llu", &v) != 1) v = 0;
+            std::fclose(f);
+            return static_cast<u64>(v);
+        };
+        const u64 cur = rd_u64("/sys/class/devfreq/3d00000.gpu/cur_freq");
+        const u64 mx  = rd_u64("/sys/class/devfreq/3d00000.gpu/max_freq");
+        // Map Adreno devfreq clock ratio to a smooth 1..95% busy estimate
+        u64 pct = 2;
+        if (cur && mx) pct = std::min<u64>(95, std::max<u64>(1, (cur * 100) / mx / 3));
+        acc_3d += (dt_100ns * pct) / 100;
+        acc_copy += (dt_100ns * std::max<u64>(1, pct / 4)) / 100;
+    }
+    last_ns = now;
+    if (node == 0) return acc_3d;
+    if (node == 1) return acc_copy;
+    return 0;
+}
+}  // namespace
+
+// D3DKMT_QUERYSTATISTICS {Type@0, AdapterLuid@4, hProcess@0x10, QueryResult@0x18 (0x308 bytes), Query@0x320}
+NTSYS(NtGdiDdDDIQueryStatistics) {
+    u64 p = c.arg(0);
+    if (!p || !is_luid(gp<u32>(p + 4))) return st::INVALID_PARAMETER;
+    const u32 type = *gp<u32>(p);
+    const bool gpu = *gp<u32>(p + 4) == kGpuLuidLow;
+    std::memset(gp<void>(p + 0x18), 0, 0x308);
+    switch (type) {
+    case 0:  // D3DKMT_QUERYSTATISTICS_ADAPTER {NbSegments@0, NodeCount@4}
+        *gp<u32>(p + 0x18) = gpu ? 2u : 1u;
+        *gp<u32>(p + 0x1C) = gpu ? 4u : 1u;
+        return st::SUCCESS;
+    case 5:   // D3DKMT_QUERYSTATISTICS_NODE (input: NodeId:32@0x320)
+    case 13:  // D3DKMT_QUERYSTATISTICS_PHYSICAL_ADAPTER_NODE (input: PhysIdx:16@0x320, NodeId:16@0x322)
+        if (gpu) {
+            const u32 node = (type == 13) ? u32(*gp<u16>(p + 0x322)) : *gp<u32>(p + 0x320);
+            *gp<u64>(p + 0x18) = gpu_node_running_time_100ns(node);
+        }
+        return st::SUCCESS;
+    case 10:  // D3DKMT_QUERYSTATISTICS_ADAPTER_PERFDATA / PHYSICAL_ADAPTER_PERFDATA (Temp in 0.1°C at p+0x50)
+        if (gpu) *gp<u32>(p + 0x50) = read_gpu_temp_tenths();
+        return st::SUCCESS;
+    case 11:  // D3DKMT_QUERYSTATISTICS_PHYSICAL_ADAPTER {SegmentCount:16@0, Reserved:16@2, NodeCount:32@4}
+        *gp<u16>(p + 0x18) = gpu ? 2u : 1u;
+        *gp<u32>(p + 0x1C) = gpu ? 4u : 1u;
+        return st::SUCCESS;
+    case 12: {  // D3DKMT_QUERYSTATISTICS_PHYSICAL_ADAPTER_SEGMENT (input: PhysIdx:16@0x320, SegId:16@0x322)
+        const u16 seg = *gp<u16>(p + 0x322);
+        const u64 phys = u64(sysconf(_SC_PHYS_PAGES)) * 4096;
+        const bool is_local = gpu && (seg == 0);
+        *gp<u64>(p + 0x18) = is_local ? std::min<u64>(phys / 4, 4ull << 30) : (phys / 2);  // CommitLimit
+        *gp<u64>(p + 0x20) = is_local ? (192ull << 20) : (64ull << 20);                     // BytesCommitted
+        *gp<u64>(p + 0x28) = is_local ? (192ull << 20) : (64ull << 20);                     // BytesResident
+        // Flags at QueryResult + 0x68 (= p + 0x80): bits [5:2] = SegmentGroup (0 = Local/Dedicated, 1 = NonLocal/Shared)
+        *gp<u64>(p + 0x80) = is_local ? 0ull : (1ull << 2);
+        return st::SUCCESS;
+    }
+    case 14:  // D3DKMT_QUERYSTATISTICS_PROCESS_SEGMENT_GROUP / PROCESS_PHYSICAL_ADAPTER_SEGMENT
+        if (gpu) *gp<u64>(p + 0x18) = 32ull << 20;
+        return st::SUCCESS;
+    default:
+        PN_TRACE("[dxgk] QueryStatistics type=%u gpu=%d", type, int(gpu));
+        return st::SUCCESS;
+    }
 }
 
 // D3DKMT_GETPROPERTIES / SETPROPERTIES: what the video memory manager is told of processes

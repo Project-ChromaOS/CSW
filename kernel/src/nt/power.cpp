@@ -3,6 +3,12 @@
 // ends with the thread, a request object's with its last handle, and all of them with the process.
 #include "power.hpp"
 
+#ifndef __ANDROID__
+#include <dirent.h>
+#endif
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 
@@ -145,11 +151,58 @@ NTSYS(NtPowerInformation) {
         if (len < 32) return st::BUFFER_TOO_SMALL;
         const u32 b = display().battery.load();
         if (b & 0x100) {
-            // Android gives us a percentage, not a charge rate or an estimate of time left.
             const u32 flags = ((b >> 9) & 1) | 0x100 | (((b >> 10) & 1) << 16) | (((b >> 11) & 1) << 24);
             const u32 state[8] = {flags, 0, 100, b & 255, 0x80000000u, 0xffffffffu, 0, 0};
             std::memcpy(gp<void>(c.arg(3)), state, sizeof state);
+            return st::SUCCESS;
         }
+#ifndef __ANDROID__
+        // Native Linux / ChromaOS /sys/class/power_supply battery telemetry (supports dual-cell bq27z561-* and BAT*)
+        u64 cap_sum = 0, cap_cnt = 0;
+        bool ac_on = false, charging = false, discharging = false;
+        long long rate_mw = 0;
+        if (DIR* d = opendir("/sys/class/power_supply")) {
+            auto read_str = [](const std::string& p) {
+                std::string s;
+                if (FILE* f = std::fopen(p.c_str(), "re")) {
+                    char buf[64] = "";
+                    if (std::fgets(buf, sizeof buf, f)) s = buf;
+                    std::fclose(f);
+                }
+                while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
+                return s;
+            };
+            while (dirent* e = readdir(d)) {
+                if (e->d_name[0] == '.') continue;
+                std::string base = std::string("/sys/class/power_supply/") + e->d_name;
+                std::string type = read_str(base + "/type");
+                if (type == "Battery") {
+                    std::string cap_s = read_str(base + "/capacity");
+                    if (cap_s.empty()) continue;
+                    // Skip stylus/accessory batteries (e.g. sc96231-pen)
+                    if (std::strstr(e->d_name, "pen") || std::strstr(e->d_name, "stylus")) continue;
+                    cap_sum += std::strtoull(cap_s.c_str(), nullptr, 10);
+                    cap_cnt++;
+                    std::string st_s = read_str(base + "/status");
+                    if (st_s == "Charging" || st_s == "Full") { ac_on = true; charging |= (st_s == "Charging"); }
+                    else if (st_s == "Discharging") discharging = true;
+                    long long uv = std::strtoll(read_str(base + "/voltage_now").c_str(), nullptr, 10);
+                    long long ua = std::strtoll(read_str(base + "/current_now").c_str(), nullptr, 10);
+                    if (uv > 0 && ua != 0) rate_mw += (uv / 1000) * (ua / 1000) / 1000;
+                } else if (type == "Mains" || type == "USB") {
+                    if (read_str(base + "/online") == "1") ac_on = true;
+                }
+            }
+            closedir(d);
+        }
+        if (cap_cnt > 0) {
+            u32 pct = static_cast<u32>(std::min<u64>(100, cap_sum / cap_cnt));
+            u32 flags = (ac_on ? 1u : 0u) | 0x100u | (charging ? (1u << 16) : 0u) | (discharging ? (1u << 24) : 0u);
+            u32 rate_u32 = rate_mw != 0 ? static_cast<u32>(static_cast<i32>(rate_mw)) : 0x80000000u;
+            const u32 state[8] = {flags, 0, 100, pct, rate_u32, 0xffffffffu, 0, 0};
+            std::memcpy(gp<void>(c.arg(3)), state, sizeof state);
+        }
+#endif
         return st::SUCCESS;
     }
     if (level == PowerRequestAction && c.arg(1) && c.arg32(2) >= 16) {

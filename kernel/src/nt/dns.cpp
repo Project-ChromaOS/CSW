@@ -5,6 +5,7 @@
 #include <netinet/in.h>
 #include <pthread.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -39,7 +40,8 @@ void put_name(std::string& s, const std::string& name) {
 
 // Hands the packet to Android's resolver as it is: "resnsend <network> <flags> <base64>" on its
 // socket, answered by a code (or -errno) and the reply's length, both big-endian, and the reply.
-bool ask_android(const std::string& packet, std::string& reply) {
+bool ask_host_resolver(const std::string& packet, std::string& reply) {
+#ifdef __ANDROID__
     int s = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (s < 0) return false;
     timeval limit{15, 0};
@@ -74,6 +76,43 @@ bool ask_android(const std::string& packet, std::string& reply) {
     }
     ::close(s);
     return ok;
+#else
+    // Forward raw DNS packets directly to Linux /etc/resolv.conf nameservers (supports A, AAAA, CNAME, SRV, TXT, MX).
+    FILE* f = std::fopen("/etc/resolv.conf", "re");
+    if (!f) return false;
+    char line[256];
+    char ns[64] = "";
+    while (std::fgets(line, sizeof line, f)) {
+        if (std::sscanf(line, "nameserver %63s", ns) == 1) {
+            in_addr addr{};
+            if (inet_pton(AF_INET, ns, &addr) == 1) {
+                int s = ::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+                if (s < 0) continue;
+                timeval tv{3, 0};
+                setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+                sockaddr_in to{};
+                to.sin_family = AF_INET;
+                to.sin_port = htons(53);
+                to.sin_addr = addr;
+                char buf[4096];
+                ssize_t n = -1;
+                if (::sendto(s, packet.data(), packet.size(), 0, reinterpret_cast<sockaddr*>(&to), sizeof to) ==
+                    static_cast<ssize_t>(packet.size())) {
+                    n = ::recv(s, buf, sizeof buf, 0);
+                }
+                ::close(s);
+                if (n >= 12) {
+                    reply.assign(buf, static_cast<size_t>(n));
+                    reply.replace(0, 2, packet, 0, 2);
+                    std::fclose(f);
+                    return true;
+                }
+            }
+        }
+    }
+    std::fclose(f);
+    return false;
+#endif
 }
 
 void* answer(void* arg) {
@@ -92,7 +131,7 @@ void* answer(void* arg) {
         u32 type = static_cast<u8>(p[at + 1]) << 8 | static_cast<u8>(p[at + 2]);
         size_t end = at + 5;
         std::string whole;
-        if (ask_android(p, whole)) {
+        if (ask_host_resolver(p, whole)) {
             PN_INFO("[net] name %s type %u: %zu bytes, code %u", name.c_str(), type, whole.size(), static_cast<u8>(whole[3]) & 15);
             sendto(q->sock, whole.data(), whole.size(), 0, reinterpret_cast<sockaddr*>(&q->from), sizeof q->from);
             delete q;
@@ -137,7 +176,7 @@ void* answer(void* arg) {
             if (std::sscanf(name.c_str(), "%u.%u.%u.%u.in-addr", &b[3], &b[2], &b[1], &b[0]) == 4) {
                 sa.sin_addr.s_addr = htonl(b[0] << 24 | b[1] << 16 | b[2] << 8 | b[3]);
                 std::string d;
-                if (ntohl(sa.sin_addr.s_addr) == kNameServer) put_name(d, "android");
+                if (ntohl(sa.sin_addr.s_addr) == kNameServer) put_name(d, "chromaos");
                 else if (getnameinfo(reinterpret_cast<sockaddr*>(&sa), sizeof sa, host, sizeof host, nullptr, 0, NI_NAMEREQD) == 0) put_name(d, host);
                 if (d.empty()) rcode = 3;
                 else record(12, d);
