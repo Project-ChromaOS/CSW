@@ -8,6 +8,8 @@
 
 ## 实机效果（Xiaomi Pad 8 Pro · Snapdragon 8 Elite · Adreno 830）
 
+![ChromaOS Subsystem for Windows Control Center](docs/images/csw-manager-ui.png)
+
 | Windows 11 任务管理器（`GPU 0` + 实时温度与显存） | Windows 11 设备管理器（`\Device\DeviceApi\CMApi` 简体中文） |
 | --- | --- |
 | ![Windows 11 Task Manager showing GPU 0 Qualcomm Adreno 830 GPU](docs/images/csw-taskmgr-gpu0.png) | ![Windows 11 Device Manager with localized Chinese categories](docs/images/csw-devmgmt-zh.png) |
