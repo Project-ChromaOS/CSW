@@ -81,6 +81,7 @@ MS_IMAGES = {
 }
 
 QUICK_APPS = [
+    ("Microsoft Edge", "原生 ARM64 浏览器 · ChromaVK 加速", "globe", "#0EA5E9", r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
     ("任务管理器", "实时查看 CPU、内存与 Adreno GPU 0", "taskmgr", "#38BDF8", r"C:\Windows\System32\Taskmgr.exe"),
     ("设备管理器", "硬件 PnP 树与驱动信息", "devmgmt", "#A78BFA", r"C:\Windows\System32\mmc.exe", r"C:\Windows\System32\devmgmt.msc"),
     ("文件资源管理器", "浏览 C: 与宿主机 D: 目录", "explorer", "#FBBF24", r"C:\Windows\explorer.exe"),
@@ -88,7 +89,6 @@ QUICK_APPS = [
     ("命令提示符", "经典 cmd.exe 控制台", "cmd", "#94A3B8", r"C:\Windows\System32\cmd.exe"),
     ("注册表编辑器", "查看与调整系统注册表", "settings", "#34D399", r"C:\Windows\regedit.exe"),
     ("控制面板", "传统 Windows 系统设置", "overview", "#F472B6", r"C:\Windows\System32\control.exe"),
-    ("记事本", "轻量级文本查看与编辑", "doc", "#2DD4BF", r"C:\Windows\System32\notepad.exe"),
 ]
 
 
@@ -294,6 +294,10 @@ class VectorIconWidget(QWidget):
             p.drawLine(QPointF(8 * u, 11.5 * u), QPointF(12 * u, 15.5 * u))
             p.drawLine(QPointF(16 * u, 11.5 * u), QPointF(12 * u, 15.5 * u))
             p.drawLine(QPointF(5 * u, 19.5 * u), QPointF(19 * u, 19.5 * u))
+        elif k == "globe":
+            p.drawEllipse(QPointF(12 * u, 12 * u), 8.2 * u, 8.2 * u)
+            p.drawEllipse(QPointF(12 * u, 12 * u), 3.6 * u, 8.2 * u)
+            p.drawLine(QPointF(4.2 * u, 12 * u), QPointF(19.8 * u, 12 * u))
         elif k == "doc":
             p.drawRoundedRect(QRectF(5 * u, 3 * u, 14 * u, 18 * u), 2 * u, 2 * u)
             p.drawLine(QPointF(8.5 * u, 8.5 * u), QPointF(15.5 * u, 8.5 * u))
