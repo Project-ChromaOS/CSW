@@ -29,7 +29,7 @@ export default function Home() {
           <h1 className={styles.title}>Windows programs on Android, without a virtual machine</h1>
           <p className={styles.lead}>
             PocketNT is an NT kernel that runs as an ordinary Android app. ARM64 programs run on the phone's own processor as they
-            are. Programs for Intel and AMD (x64) run too, with Prism, the translator that Windows 11 for Arm brings.
+            are. Programs for Intel and AMD (x64, and 32-bit x86) run too, with Prism, the translator that Windows 11 for Arm brings.
           </p>
           <div className={styles.go}>
             <Link className={styles.main} to={`${github}/releases/latest`}>Download the APK</Link>
@@ -42,7 +42,7 @@ export default function Home() {
         </header>
         <main>
           <section id="video">
-            <h2>From the download to the desktop</h2>
+            <h2>See it run</h2>
             <Video />
           </section>
 
@@ -63,7 +63,7 @@ export default function Home() {
               </p>
             </div>
             <div className={styles.stack}>
-              <div><strong>A Windows program</strong><span>unmodified, ARM64 or x64</span></div>
+              <div><strong>A Windows program</strong><span>unmodified, ARM64, x64 or x86</span></div>
               <div><strong>Windows' own DLLs</strong><span>ntdll, kernel32, user32, d3d11 and the rest</span></div>
               <div className={styles.cross}>svc: system calls, caught with seccomp</div>
               <div className={styles.ours}><strong>PocketNT</strong><span>NT kernel, window manager, GDI, graphics and sound drivers</span></div>
@@ -103,7 +103,7 @@ export default function Home() {
           <section id="install" className={styles.two}>
             <div>
               <h2>Install it with nothing but the phone</h2>
-              <p>You need an arm64 phone or tablet with Android 12 or later, about 13 GB of free space, and a license for Windows 11.</p>
+              <p>You need an arm64 phone or tablet with Android 10 or later, about 13 GB of free space, and a license for Windows 11.</p>
               <ol>
                 <li><Link to={`${github}/releases/latest`}>Download the APK</Link> and open it. Android asks first whether your browser may install apps.</li>
                 <li>Choose English or Simplified Chinese for Windows, and accept Microsoft's terms.</li>

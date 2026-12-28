@@ -71,6 +71,7 @@ struct Cell {
     u64 pid = 0, parent = 0, peb = 0, params = 0, main_tid = 0;
     i32 host_pid = 0;
     u64 token = 0;  // token_state() of what it runs with
+    u8 protection = 0;
     SectionImageInformation info{};
     sstring command_line;
     Cell* wnf_event = nullptr;  // set when a state it subscribed to changed (nt/wnf.cpp)

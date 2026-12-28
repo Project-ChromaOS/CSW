@@ -19,7 +19,7 @@ namespace {
 
 constexpr u32 kServerMsgs[] = {
     0x0002, 0x0006, 0x000b, 0x000c, 0x000f, 0x0010, 0x0011, 0x0013, 0x0014, 0x0018, 0x0020, 0x0021,
-    0x0024, 0x007f, 0x0080, 0x0081, 0x0082, 0x0083, 0x0084, 0x0085, 0x0086, 0x0088, 0x00a1, 0x00a2,
+    0x0024, 0x0046, 0x007f, 0x0080, 0x0081, 0x0082, 0x0083, 0x0084, 0x0085, 0x0086, 0x0088, 0x00a1, 0x00a2,
     0x00a3, 0x00a5, 0x0100, 0x0104, 0x0105, 0x0106, 0x0112, 0x001f, 0x007b, 0x0205, 0x020a, 0x020e, 0x0313,
     0x0317,
 };
@@ -176,6 +176,17 @@ u64 def_window_proc(Call& c, Window* w, u32 msg, u64 wp, u64 lp, bool ansi) {
                 update_matrix(*d);
             }
         }
+        return 0;
+    }
+    case 0x46: {  // WM_WINDOWPOSCHANGING: no smaller than the window may be, as when it is made
+        if (!lp || (*gp<u32>(lp + 0x20) & 0x1 /*SWP_NOSIZE*/)) return 0;
+        const u32 style = w->style();
+        if (w->child() || (style & (WS_MINIMIZE | WS_MAXIMIZE)) || (!(style & WS_THICKFRAME) && (style & WS_POPUP))) return 0;
+        const MinMaxInfo mm = min_max_info(c, w);
+        if (w->dead) return 0;
+        i32* size = gp<i32>(lp + 0x18);
+        size[0] = std::max(size[0], mm.min_track[0]);
+        size[1] = std::max(size[1], mm.min_track[1]);
         return 0;
     }
     case 0x83: {  // WM_NCCALCSIZE

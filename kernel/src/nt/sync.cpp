@@ -51,6 +51,12 @@ NTSTATUS object_path(u64 attrs, std::u16string& out) {
     return s;
 }
 
+NTSTATUS new_object_path(u64 attrs, std::u16string& out) {
+    const NTSTATUS s = object_path(attrs, out);
+    if (nt_success(s) && attrs && read_ustr(gp<ObjectAttributes>(attrs)->ObjectName).empty()) out.clear();
+    return s;
+}
+
 static NTSTATUS object_path_raw(u64 attrs, std::u16string& out) {
     out.clear();
     if (!attrs) return st::SUCCESS;
@@ -114,7 +120,7 @@ template <typename T, typename Make>
 static NTSTATUS create_named(Call& c, u64 handle_out, u32 access, u64 attrs, ObjType type, Make make,
                              bool open_only = false) {
     std::u16string path;
-    NTSTATUS s = object_path(attrs, path);
+    NTSTATUS s = open_only ? object_path(attrs, path) : new_object_path(attrs, path);
     if (!nt_success(s)) return s;
     if (!path.empty()) PN_TRACE("    object %s", narrow(path).c_str());
     if (type == ObjType::Event && !path.empty()) event_of_services(path);
@@ -148,7 +154,7 @@ static NTSTATUS create_named(Call& c, u64 handle_out, u32 access, u64 attrs, Obj
             }
         }
     }
-    *gp<u64>(handle_out) = handles().insert(obj, access, oattr);
+    put_word(handle_out, handles().insert(obj, access, oattr));
     (void)c;
     return result;
 }
@@ -196,12 +202,12 @@ NTSYS(NtOpenEvent) {
                                [] { return std::shared_ptr<Event>(); }, true);
 }
 
-static NTSTATUS event_op(Call& c, int op) {  // 0 set, 1 reset, 2 pulse
+static NTSTATUS event_op(Call& c, int op, bool tells = true) {  // 0 set, 1 reset, 2 pulse; tells what it was, by the second argument
     NTSTATUS s;
     auto ev = ref_as<Event>(c.arg(0), ObjType::Event, s);
     if (!ev) return s;
     std::lock_guard lk(wait_mutex());
-    if (c.arg(1)) *gp<u32>(c.arg(1)) = ev->get();
+    if (tells && c.arg(1)) *gp<u32>(c.arg(1)) = ev->get();
     ev->set(op != 1);
     if (op == 0 && making_accounts()) accounts_event(ev->name);
     if (op == 2) ev->set(false);  // waiters that run before this see the pulse; good enough
@@ -219,7 +225,8 @@ NTSYS(NtClearEvent) {
     ev->set(false);
     return st::SUCCESS;
 }
-NTSYS(NtSetEventBoostPriority) { return event_op(c, 0); }
+NTSYS(NtSetEventBoostPriority) { return event_op(c, 0, false); }
+NTSYS(NtSetEventEx) { return event_op(c, 0, false); }  // (event, lock): the lock is a hint, as for NtAlertThreadByThreadIdEx. wow64.dll's way to wake
 
 NTSYS(NtQueryEvent) {
     NTSTATUS s;
@@ -262,8 +269,11 @@ NTSYS(NtReleaseMutant) {
 NTSYS(NtCreateSemaphore) {
     int32_t init = static_cast<int32_t>(c.arg32(3)), max = static_cast<int32_t>(c.arg32(4));
     if (max <= 0 || init < 0 || init > max) return st::INVALID_PARAMETER;
-    return create_named<Semaphore>(c, c.arg(0), c.arg32(1), c.arg(2), ObjType::Semaphore,
-                                   [&] { return std::make_shared<Semaphore>(init, max); });
+    return create_named<Semaphore>(c, c.arg(0), c.arg32(1), c.arg(2), ObjType::Semaphore, [&] {
+        auto sem = std::make_shared<Semaphore>(init, max);
+        if (max == 40 && c.th) c.th->chain_slot = sem;
+        return sem;
+    });
 }
 
 NTSYS(NtOpenSemaphore) {
@@ -390,18 +400,23 @@ NTSYS(NtWaitForSingleObject) {
     return s;
 }
 
-NTSYS(NtWaitForMultipleObjects) {
+template <typename Handle>
+static NTSTATUS wait_for_multiple(Call& c) {
     u32 n = c.arg32(0);
     if (!n || n > 64) return st::INVALID_PARAMETER;
     std::vector<std::shared_ptr<Object>> v;
     for (u32 i = 0; i < n; ++i) {
         NTSTATUS s;
-        auto o = wait_object(gp<u64>(c.arg(1))[i], s);
+        auto o = wait_object(static_cast<u64>(static_cast<i64>(gp<Handle>(c.arg(1))[i])), s);
         if (!o) return s;
         v.push_back(o);
     }
     return wait_objects(c, v, c.arg32(2) == 0, c.flag(3), c.arg(4));
 }
+
+NTSYS(NtWaitForMultipleObjects) { return wait_for_multiple<i64>(c); }
+
+NTSYS(NtWaitForMultipleObjects32) { return wait_for_multiple<i32>(c); }  // of a 32-bit program: so are the handles in its array
 
 NTSYS(NtSignalAndWaitForSingleObject) {
     auto sig = handles().get(c.arg(0));
@@ -616,7 +631,7 @@ NTSYS(NtDuplicateObject) {
             if (nt_success(result) && out) *gp<u64>(out) = a.a[0];
         }
     } else if (out) {
-        *gp<u64>(out) = handles().insert(obj, access, c.arg32(5));
+        put_word(out, handles().insert(obj, access, c.arg32(5)));
     }
     if ((options & DUPLICATE_CLOSE_SOURCE) && !src_proc) handles().close(src);
     return result;
@@ -672,7 +687,9 @@ NTSYS(NtQueryObject) {
                 extern std::u16string file_device_path(Object*);
                 name = file_device_path(obj.get());
             }
-            return put_name(name, 0);
+            const NTSTATUS s = put_name(name, 0);
+            // Of files the file system tells the name, and says in its own way that there is more of it.
+            return s == st::INFO_LENGTH_MISMATCH && obj->type == ObjType::File && len >= sizeof(UnicodeString) ? st::BUFFER_OVERFLOW : s;
         }
         case 2: {  // ObjectTypeInformation: a UNICODE_STRING name then fixed fields
             std::u16string tn = widen(type_name(obj->type));

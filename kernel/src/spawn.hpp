@@ -42,12 +42,14 @@ struct BootSpec {
     std::u16string environment;  // the whole block with its terminating NULs; empty: the default
     std::string window;          // parameters 0x88..0xAC as is: StartingX .. ShowWindowFlags
     u32 process_flags = 0;
+    u16 machine = 0;  // asked for; 0: what the program is first
     u64 std_in = 0, std_out = 0, std_err = 0, console = 0;
     std::vector<SpecHandle> handles;
     // Set for a child: the parent's console state, so both agree on the screen.
     bool child = false;
     u64 parent_pid = 0;
     u64 token = 0;  // token_state()
+    u64 protection = 0;  // PS_PROTECTION: what the service manager started it as. Services ask; nothing is kept from others.
     int cursor_x = -1, cursor_y = -1;
     u16 attr = 7;
     u32 in_cp = 0, out_cp = 0, in_mode = 0, out_mode = 0;
@@ -76,6 +78,9 @@ int spawn_child(const std::vector<int>& fds);
 // Starts the process with the Vulkan driver, with these as its descriptors 0, 1 and 2.
 bool gpu_available();
 int spawn_gpu(const std::vector<int>& fds);
+// Starts the Vulkan ICD daemon (pntvk) for Windows Vulkan programs.
+bool vulkan_available();
+int spawn_vulkan(const std::vector<int>& fds);
 
 // ---- in a child ----
 

@@ -53,8 +53,13 @@ exports, and later those of `win32u`, and binds them to handlers registered by n
 `NTSYS(NtSomething)`. A call with no handler is logged with its first arguments.
 
 The same handler deals with what Linux keeps from user mode but Windows allows, such as
-reading some system registers with `MRS`. On processors of ARMv8.0 it also does the work of the
-atomic instructions of ARMv8.1, which Windows 11 uses everywhere (`oldcpu.cpp`).
+reading some system registers with `MRS`.
+
+Windows 11 uses the atomic instructions of ARMv8.1 everywhere, and processors of ARMv8.0 do not have them. There
+`oldcpu.cpp` changes the shared images as they are made: a jump stands in the place of each such instruction, to a piece of code
+behind the image that does the same with load-exclusive and store-exclusive. Only what is reached from the start of a function counts
+as code, since constants can look like instructions. A signal that finds a thread in such a piece takes it back to where the program believes
+to be. What was not replaced traps, and the handler does its work.
 
 ## The NT side
 
@@ -135,7 +140,11 @@ into the process of an x64 program. System DLLs run in their x64 view, whose cod
   faults, and the kernel does it;
 - the drivers for graphics and sound are also built for x64 (`pntd3d64.dll`, `pntaudio64.dll`).
 
-32-bit programs would need Windows' 32-bit DLLs, which are not installed, and another layer in the kernel.
+**32-bit programs.** They run with Microsoft's `wow64.dll`, `wow64win.dll` and `xtajit.dll`, over the 32-bit DLLs in `SysWOW64`. A process
+has both: the 32-bit side below 4 GB, the 64-bit one above. `wow64.dll` turns most system calls into those of 64 bits; what it passes on as it is, the
+kernel reads and writes in the 32-bit layout (`g_wow`): the parameters of window messages and hooks, requests to devices
+such as sockets, attributes and headers of messages between ports. The drivers for graphics and sound are also built
+for x86 (`pntd3d32.dll`, `pntaudio32.dll`).
 
 **Job objects.** Processes can be put into jobs, with their limits and notifications. The limit on the
 number of processes and ending with the job are enforced; memory and time limits are only kept (`nt/job.cpp`).
@@ -199,7 +208,8 @@ GDI. It lives in `kernel/src/win32k`.
   characters the chosen font lacks.
 - **Input** (`input.cpp`). Pointer, key and character events come from the app, or as lines from
   `POCKETNT_INPUT`. `TranslateMessage` maps a US layout; text from the phone's keyboard
-  arrives as characters.
+  arrives as characters. The host also tells the app where the pointer is and its shape; with the
+  mouse of the app on, the app draws that pointer itself and sends it through the same lines.
 
 - **DPI** (`sysparams.cpp`, `dp()` in `view.cpp`). The session has one DPI, which every program is told. Metrics, frames, menus
   and system fonts follow it. The app chooses it so that a pixel of Windows is one of the screen.
@@ -322,3 +332,8 @@ complete, and then the user's folders move over (`Kernel.replaceRoot`).
 **Files.** With Android's permission the phone's storage is drive D:. Files that other apps open or share go to
 `Downloads` in Windows, unless they are on D: already. *Open in Android* and *Share with Android* in Explorer's menu
 hand a file to Android.
+
+**Discs.** Opening an `.iso` starts `pntshell.exe mount`, which has the kernel mount it (`nt/disc.cpp`). The readers for UDF and ISO 9660 with
+Joliet run only then: they make the tree of the disc beside the root, in `rootfs.disc`, with files of the right size that take no space, and note at each
+file where on the disc its contents are. So names, sizes and lists are those of ordinary files. Reading reads from the image; a file that is mapped, as
+programs are, is copied first, once. Drive E: is there for every process while a disc is in it, and refuses to be written to.

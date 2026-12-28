@@ -24,6 +24,7 @@
 #include "dcomp.hpp"
 #include "dxgk.hpp"
 #include "gpu.hpp"
+#include "vulkan.hpp"
 #include "draw.hpp"
 #include "internal.hpp"
 #include "win32k.hpp"
@@ -358,21 +359,19 @@ NTSYS(NtGdiDdDDIQueryAdapterInfo) {
 // --- the display configuration (wingdi.h, DISPLAYCONFIG_*): one path, from the adapter's source 0
 // to its target 0 ---
 
-// NtUserGetDisplayConfigBufferSizes(flags, paths*, modes*, ..)
+// NtUserGetDisplayConfigBufferSizes(flags, paths*): user32 makes the number of modes of it
 NTSYS(NtUserGetDisplayConfigBufferSizes) {
-    if (!c.arg(1) || !c.arg(2)) return st::INVALID_PARAMETER;
+    if (!c.arg(1)) return st::INVALID_PARAMETER;
     *gp<u32>(c.arg(1)) = 1;
-    *gp<u32>(c.arg(2)) = 2;
     return st::SUCCESS;
 }
 
 // NtUserQueryDisplayConfig(flags, count of paths*, paths, topology*, ..): the kernel's paths are not
 // the public DISPLAYCONFIG_PATH_INFO but bigger, and hold the modes too; user32 takes them apart. What is
 // in them was seen from outside: in the answers of a Windows with two displays, and by returning different
-// values here and calling the public QueryDisplayConfig, to see where each comes out. A wrong answer makes user32 write past the caller's arrays, so 26H2,
-// where nobody has looked yet, gets none.
+// values here and calling the public QueryDisplayConfig, to see where each comes out. A wrong answer makes
+// user32 write past the caller's arrays, so look again with a new Windows: 24H2 and 26H2 have the same.
 NTSYS(NtUserQueryDisplayConfig) {
-    if (g_config.build >= 26300) return st::NOT_SUPPORTED;
     if (!c.arg(1) || !c.arg(2)) return st::INVALID_PARAMETER;
     u32& n = *gp<u32>(c.arg(1));
     if (n < 1) return st::BUFFER_TOO_SMALL;
@@ -612,7 +611,7 @@ NTSYS(NtGdiDdDDIShareObjects) {
         if (it == g_objects.end()) return st::INVALID_PARAMETER;
         o->objects.push_back(it->second);
     }
-    *gp<u64>(c.arg(4)) = handles().insert(o, c.arg32(3));
+    put_word(c.arg(4), handles().insert(o, c.arg32(3)));
     return st::SUCCESS;
 }
 
@@ -643,6 +642,7 @@ static void frame_done(u64 p, Thread* th) {
         std::lock_guard lk(wait_mutex());
         slot->add(1, nullptr);
     }
+    if (*gp<u32>(p + 0x168) == 2) frame_shown(*gp<u64>(p + 0x180));
 }
 
 // Memory for a frame, of an earlier one of the same size if there is one: new memory for each has to be cleared by
@@ -724,10 +724,12 @@ static NTSTATUS present_composed(Thread* th, u64 p, u32 flags, const std::shared
     }
     // The program may have drawn only some rectangles {count@0x494, up to 16 of them}; the rest stays as it was.
     std::vector<Rect> parts{{0, 0, f->width, f->height}};
-    auto last = shown_frame(*gp<u64>(p + 0x180));
-    if (u32 n = *gp<u32>(p + 0x494); n && n <= 16 && last && last->width == f->width && last->height == f->height && !last->pixels.empty()) {
-        f->pixels = last->pixels;
-        parts.assign(gp<Rect>(p + 0x498), gp<Rect>(p + 0x498) + n);
+    if (u32 n = *gp<u32>(p + 0x494); n && n <= 16) {
+        auto last = shown_frame(*gp<u64>(p + 0x180));
+        if (last && last->width == f->width && last->height == f->height && !last->pixels.empty()) {
+            f->pixels = last->pixels;
+            parts.assign(gp<Rect>(p + 0x498), gp<Rect>(p + 0x498) + n);
+        }
     }
     for (Rect r : parts) {
         r = intersect(r, {0, 0, f->width, f->height});
@@ -900,6 +902,8 @@ NTSYS(NtGdiDdDDIEscape) {
     if (code == 4) return st::SUCCESS;
     if (*gp<u32>(p) == kGpu && have_gpu() && code == ::gpu::Escape::kMagic && size >= sizeof(::gpu::Escape))
         return gpu_escape(*gp<::gpu::Escape>(data));
+    if (*gp<u32>(p) == kGpu && vulkan_available() && code == ::pntvk::Escape::kMagic && size >= sizeof(::pntvk::Escape))
+        return vulkan_escape(*gp<::pntvk::Escape>(data));
     PN_INFO("[dxgk] escape type %u code %x, %u bytes, is not known", gp<u32>(p)[2], code, size);
     return st::NOT_SUPPORTED;
 }

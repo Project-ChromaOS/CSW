@@ -21,6 +21,7 @@ struct Volume {
     std::u16string label;
     bool removable;  // no recycle bin on it
     bool listed;     // among the drives; the others can be used all the same
+    bool optical = false;  // the drive for disc images (nt/disc.cpp), which is there while it has one
 
     std::u16string drive() const { return {letter, u':'}; }
     std::u16string device() const;
@@ -28,7 +29,7 @@ struct Volume {
 };
 const std::vector<Volume>& volumes();
 // LETTER=DIRECTORY, or LETTER=DIRECTORY=LABEL. The first one takes the place of Z: in the list of drives.
-bool add_drive(const std::string& spec);
+bool add_drive(const std::string& spec, bool optical = false);
 const Volume* volume_of(const std::string& host);
 // \Device\HarddiskVolume3\... of C:\... or \??\C:\..., anything else as it is.
 std::u16string device_path(const std::u16string& path);

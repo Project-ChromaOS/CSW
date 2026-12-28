@@ -100,7 +100,7 @@ d 0                write the list of windows to the log
 r<TAB>explorer.exe<TAB>C:\   start a program, with tabs between its arguments
 ```
 
-`--drive D=/sdcard=Phone` adds a drive. In a debug build of the app, a program can be started on the desktop or in a
+`--drive D=/sdcard=Phone` adds a drive, `--iso FILE` puts a disc image into drive E:. In a debug build of the app, a program can be started on the desktop or in a
 window of its own:
 
 ```bash
@@ -158,8 +158,10 @@ Environment variables for debugging:
 | `POCKETNT_SOUND=file.wav` | what programs play goes into this file, not to the speaker |
 | `POCKETNT_GPU_LOG=1` | `pntgpu` logs every command it is given |
 | `POCKETNT_GPU_OLD=1` | `pntgpu` does without what Vulkan 1.1 lacks |
+| `POCKETNT_SERVICES=Themes=4,WerSvc=3` | when services start: 2 with Windows, 3 when a program wants them, 4 never |
 | `POCKETNT_GPU_MEMORY=imported` | this way of sharing memory with the GPU and no other: `exported`, `plain`, `dmabuf` or `imported` |
-| `POCKETNT_GPU_LACKS=null,d24` | the GPU is one without these: `null` descriptors, instance `divisor`, `demote`, 24 bits of depth (`d24`), the block formats 1 to 3 (`bc`), 4 and 5 (`rgtc`), 6 and 7 (`bptc`) |
+| `POCKETNT_GPU_CACHE=FILE` | where the pipelines that the GPU's driver has made are kept; without it `rootfs.pipelines`, beside the root |
+| `POCKETNT_GPU_LACKS=null,d24` | the GPU is one without these: `null` descriptors, instance `divisor`, `demote`, 24 bits of depth (`d24`), the block formats 1 to 3 (`bc`), 4 and 5 (`rgtc`), 6 and 7 (`bptc`), typed buffers that begin at any 16 bytes (`align`: only at 64), images it can compress (`compression`). `zero`: new images are magenta, which shows who counts on zeros |
 
 `--system` runs a program as the system account, as services run.
 
@@ -183,7 +185,7 @@ those tests. Most are scripts. The programs among them are in `tests/guest/src`:
 | `clock` | The performance counter and the precise times, against each other and across threads. `clock.exe x` also measures what asking costs |
 | `sound` | Playing by WASAPI, waveOut, DirectSound and Media Foundation, and what comes out |
 | `forms` | A WinForms and a WPF window, compiled on the device: controls act, pixels are right |
-| `msi` | A package made on the device is installed and removed |
+| `msi` | A package made on the device, with a part for 32-bit programs, is installed and removed |
 | `changes` | Directory change notifications, file attributes and times |
 | `sharing` | Share modes, and files that are mapped, run or deleted while open |
 | `profile` | `LoadUserProfile` keeps the person's own profile |
@@ -191,21 +193,26 @@ those tests. Most are scripts. The programs among them are in `tests/guest/src`:
 | `clients` | Services go on when many of their clients end, some of them in the middle of a call |
 | `video` | A Direct3D device for video, and what 11.1 added: part of a view cleared, constants from an offset |
 | `textscale` | Text under a world transform that enlarges, as Qt draws it |
-| `placement` | `GetWindowPlacement` with a work area smaller than the screen |
+| `placement` | `GetWindowPlacement` with a work area smaller than the screen; the least size of a window |
+| `pictures` | A picture in the clipboard, given in one format and asked for in another |
 | `awake` | What programs ask of the display, and that it ends with the thread, the handle and the process |
 | `opening` | Files and links lead to a program that is there; the picture of the desktop is kept, and windows hear of a new one |
+| `resources` | Files opened only for their resources, also those for another processor, in 32-bit programs too |
 | `threads` | Suspending, inspecting, redirecting and ending threads |
+| `firsthand` | A program that hears of every exception first, as Java does, hears of none from Windows' own libraries |
+| `layered` | A window with a picture from `UpdateLayeredWindow` shows that picture, whatever is painted into it |
 | `messages` | Messages between threads and processes, timeouts, programs that hang |
 | `winhooks` | Window hooks, and the hook of the message loop |
 | `hotkeys` | Hot keys and the shell hook |
+| `clip` | A program keeps the mouse in a part of the screen, until it lets go or another one comes to the front |
 | `maximize` | `SC_MAXIMIZE` sent to a hidden window, with and without the maximized style |
-| `look` | What windows and controls look like |
+| `look` | What windows and controls look like; pictures stretched and scrolled |
 
 ```bash
 ./scripts/test_gpu.sh
 ```
 
-draws the scenes of `gpu` again as phones with an Xclipse, a Mali or only Vulkan 1.1 have to, by the last three variables above. That
+draws the scenes of `gpu` again as phones with an Xclipse, an Adreno, a Mali or only Vulkan 1.1 have to, by the last three variables above. That
 shows that our side of it is right, not that their drivers are.
 
 ```bash
@@ -236,12 +243,12 @@ Without a phone, `PNT_DIR=… ./scripts/test_local.sh` runs the guest tests on a
 GPU, sound and the network. GitHub does that for every pull request, with a Windows that `scripts/get_windows.py` and `pntsetup`
 get from Microsoft and install for the run; nothing of it is kept ([build.yml](../.github/workflows/build.yml) has the steps).
 
-`OLD_LINUX=1 ./scripts/test_device.sh` runs the tests without what Linux got after 4.14, as on many phones with Android 12
+`OLD_LINUX=1 ./scripts/test_device.sh` runs the tests without what Linux got after 4.14, as on many phones with Android 10 to 12
 (`kernel/src/oldlinux.hpp`).
 
 `OLD_CPU=1 ./scripts/test_device.sh` runs them as on a processor of ARMv8.0, which most budget phones up to the Snapdragon 680
-have: the atomic instructions of ARMv8.1 in Windows and in programs are made illegal, and the kernel does their work
-(`kernel/src/oldcpu.hpp`). It uses about 100 MB for libraries of its own in `rootfs.images-old-cpu`.
+have: the atomic instructions of ARMv8.1 in Windows and in programs are replaced, and the few that are not are made illegal, so that the
+kernel does their work (`kernel/src/oldcpu.hpp`). It uses several hundred MB for libraries of its own in `rootfs.images-old-cpu`.
 
 `X64=1 ./scripts/test_device.sh` builds the programs of the tests for x64, so that all they check is also checked through Windows'
 translator. What they print is the same.
@@ -250,7 +257,8 @@ translator. What they print is the same.
 ./scripts/check_images.py
 ```
 
-asks whether Microsoft still has the Windows images the app downloads. GitHub runs it once a week.
+asks whether Microsoft still has the Windows images the app downloads. `scripts/check_programs.py` asks the
+makers of the programs in *Get programs* the same, and compares the checksums. GitHub runs both once a week.
 
 ## Rules for this code base
 

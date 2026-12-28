@@ -11,7 +11,7 @@
 
 namespace programs {
 
-static constexpr wchar_t kKey[] = L"Software\\PocketNT\\Shell", kPins[] = L"Pinned";
+static constexpr wchar_t kPins[] = L"Pinned";
 
 // Windows has no shortcuts for these: they are apps of the Store there, or found by searching.
 static const wchar_t *const kMore[] = {L"notepad.exe", L"winver.exe", L"msinfo32.exe",
@@ -63,8 +63,7 @@ static bool leads_somewhere(const std::wstring &path, std::wstring &target, std:
     return ok;
 }
 
-// What the version information of a program calls it.
-static std::wstring description(const std::wstring &path) {
+std::wstring description(const std::wstring &path) {
     DWORD none, size = GetFileVersionInfoSizeW(path.c_str(), &none);
     std::vector<BYTE> data(size);
     if (!size || !GetFileVersionInfoW(path.c_str(), 0, size, data.data())) return {};
@@ -103,7 +102,7 @@ static void add(std::vector<Program> &all, const std::wstring &path, std::wstrin
     }
     for (const Program &p : all)
         if (same(p.name, name)) return;
-    all.push_back({name, path, icon_of(path), place, stem(path) + L" " + stem(target)});
+    all.push_back({name, path, icon_of(path), place, stem(path) + L" " + stem(target), target});
 }
 
 static void look_in(std::vector<Program> &all, std::vector<std::wstring> &targets, const std::wstring &dir, int depth) {
@@ -151,12 +150,77 @@ void start(const Program &p) {
     ui::open(p.path.c_str());
 }
 
+static std::string utf8(const std::wstring &s) {
+    std::string out(WideCharToMultiByte(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0, nullptr, nullptr), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), static_cast<int>(out.size()), nullptr, nullptr);
+    return out;
+}
+
+// "<size> <hex>" as the host sends a window's icon, eight digits a pixel; "0 " without one.
+static std::string pixels_of(HICON icon) {
+    ICONINFO info{};
+    if (!icon || !GetIconInfo(icon, &info)) return "0 ";
+    BITMAP b{};
+    std::string out = "0 ";
+    if (info.hbmColor && GetObjectW(info.hbmColor, sizeof b, &b) && b.bmWidth > 0 && b.bmWidth == b.bmHeight && b.bmWidth <= 256) {
+        const int n = b.bmWidth;
+        BITMAPINFO want{};
+        want.bmiHeader = {sizeof want.bmiHeader, n, -n, 1, 32, BI_RGB, 0, 0, 0, 0, 0};
+        std::vector<DWORD> color(size_t(n) * n), mask(size_t(n) * n);
+        HDC dc = GetDC(nullptr);
+        if (GetDIBits(dc, info.hbmColor, 0, n, color.data(), &want, DIB_RGB_COLORS)) {
+            // Old icons have no alpha, but a mask of what is not drawn.
+            if (std::none_of(color.begin(), color.end(), [](DWORD c) { return c >> 24; })) {
+                if (!GetDIBits(dc, info.hbmMask, 0, n, mask.data(), &want, DIB_RGB_COLORS)) std::fill(mask.begin(), mask.end(), 0);
+                for (size_t i = 0; i < color.size(); ++i) color[i] = mask[i] & 0xFFFFFF ? 0 : color[i] | 0xFF000000;
+            }
+            static const char kHex[] = "0123456789abcdef";
+            out = std::to_string(n) + " ";
+            for (DWORD c : color)
+                for (int shift = 28; shift >= 0; shift -= 4) out += kHex[c >> shift & 15];
+        }
+        ReleaseDC(nullptr, dc);
+    }
+    if (info.hbmColor) DeleteObject(info.hbmColor);
+    if (info.hbmMask) DeleteObject(info.hbmMask);
+    return out;
+}
+
+// A line for each: what to open, the program behind it, the name, the icon, its place among the pinned ones or 0; with tabs between. Places of the shell
+// are left out: they are no programs, and have no window of their own to wait for.
+int list_for_android() {
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    std::vector<Program> *all = find();
+    const std::vector<std::wstring> pinned = pins();
+    std::string text = "1\n";  // the format
+    for (const Program &p : *all) {
+        if (!p.place.empty() || p.target.empty()) continue;
+        std::wstring name = p.name;
+        std::replace_if(name.begin(), name.end(), [](wchar_t c) { return c < L' '; }, L' ');
+        text += utf8(p.path) + "\t" + utf8(p.target) + "\t" + utf8(name) + "\t" + pixels_of(p.icon);
+        const auto pin = std::find_if(pinned.begin(), pinned.end(), [&](const std::wstring &path) { return same(path, p.path); });
+        text += "\t" + std::to_string(pin == pinned.end() ? 0 : pin - pinned.begin() + 1) + "\n";
+    }
+    CoUninitialize();
+    wchar_t dir[MAX_PATH];
+    if (!ExpandEnvironmentStringsW(L"%ProgramData%\\PocketNT", dir, MAX_PATH)) return 1;
+    CreateDirectoryW(dir, nullptr);
+    const std::wstring to = std::wstring(dir) + L"\\programs.txt", part = to + L".new";
+    HANDLE f = CreateFileW(part.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return 1;
+    DWORD done = 0;
+    const bool ok = WriteFile(f, text.data(), static_cast<DWORD>(text.size()), &done, nullptr) && done == text.size();
+    CloseHandle(f);
+    // The app may read the old one meanwhile: it never sees half a list.
+    return ok && MoveFileExW(part.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING) ? 0 : 1;
+}
+
 std::vector<std::wstring> pins() {
     std::vector<std::wstring> out;
     DWORD size = 0;
-    if (RegGetValueW(HKEY_CURRENT_USER, kKey, kPins, RRF_RT_REG_MULTI_SZ, nullptr, nullptr, &size) == ERROR_SUCCESS) {
+    if (RegGetValueW(HKEY_CURRENT_USER, ui::kKey, kPins, RRF_RT_REG_MULTI_SZ, nullptr, nullptr, &size) == ERROR_SUCCESS) {
         std::vector<wchar_t> data(size / 2 + 2);
-        RegGetValueW(HKEY_CURRENT_USER, kKey, kPins, RRF_RT_REG_MULTI_SZ, nullptr, data.data(), &size);
+        RegGetValueW(HKEY_CURRENT_USER, ui::kKey, kPins, RRF_RT_REG_MULTI_SZ, nullptr, data.data(), &size);
         for (const wchar_t *p = data.data(); *p; p += lstrlenW(p) + 1) out.push_back(p);
         return out;
     }
@@ -177,7 +241,7 @@ void set_pins(const std::vector<std::wstring> &paths) {
     std::wstring all;
     for (const std::wstring &p : paths) all += p + L'\0';
     all += L'\0';
-    RegSetKeyValueW(HKEY_CURRENT_USER, kKey, kPins, REG_MULTI_SZ, all.data(), static_cast<DWORD>(all.size() * 2));
+    RegSetKeyValueW(HKEY_CURRENT_USER, ui::kKey, kPins, REG_MULTI_SZ, all.data(), static_cast<DWORD>(all.size() * 2));
 }
 
 }

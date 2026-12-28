@@ -35,6 +35,15 @@ if(CSW_BUILD_SETUP)
   target_link_options(csw-setup PRIVATE -static -s)
 endif()
 
+# Shared Vulkan ICD bridge components (ring dispatcher, daemon control loop, portable ICD client).
+if(ANDROID OR CSW_BUILD_HOST_DRIVERS)
+  add_library(pntvk_bridge STATIC
+    ../driver/vulkan/server_dispatch.cpp
+    ../driver/vulkan/daemon_loop.cpp
+    ../driver/vulkan/icd_client.cpp)
+  target_compile_options(pntvk_bridge PRIVATE -Wall -Wextra -Wno-unused-parameter -fno-rtti)
+endif()
+
 if(ANDROID)
   file(GLOB PNTGPU_SOURCES CONFIGURE_DEPENDS ../driver/gpu/*.cpp)
   add_executable(pntgpu ${PNTGPU_SOURCES})
@@ -42,7 +51,19 @@ if(ANDROID)
     -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
   target_link_options(pntgpu PRIVATE --target=aarch64-linux-android33 -static-libstdc++)
   target_link_libraries(pntgpu PRIVATE vulkan)
-
+  # The standalone Vulkan ICD daemon for Windows Vulkan programs (driver/vulkan).
+  add_executable(pntvk ../driver/vulkan/main.cpp ../driver/vulkan/triangle.cpp)
+  target_compile_options(pntvk PRIVATE --target=aarch64-linux-android33
+    -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -fno-rtti)
+  target_link_options(pntvk PRIVATE --target=aarch64-linux-android33 -static-libstdc++)
+  target_link_libraries(pntvk PRIVATE pntvk_bridge vulkan)
+  # The standalone OpenGL ES 3.x daemon (probe + triangle self-test) for future OpenGL 3+ support.
+  add_executable(pntgl ../driver/gl/main.cpp ../driver/gl/glsl_es.cpp)
+  target_compile_options(pntgl PRIVATE --target=aarch64-linux-android29
+    -Wall -Wextra -Wno-unused-parameter -fno-rtti)
+  target_link_options(pntgl PRIVATE --target=aarch64-linux-android29 -static-libstdc++)
+  target_link_libraries(pntgl PRIVATE EGL GLESv3)
+  # The process with the phone's audio.
   add_executable(pntsound ../driver/sound/main.cpp)
   target_compile_options(pntsound PRIVATE -Wall -Wextra)
   target_link_options(pntsound PRIVATE -static-libstdc++)
@@ -52,6 +73,10 @@ elseif(CSW_BUILD_HOST_DRIVERS)
   add_executable(csw-gpu ${PNTGPU_SOURCES})
   target_compile_options(csw-gpu PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
   target_link_libraries(csw-gpu PRIVATE vulkan pthread)
+
+  add_executable(csw-vk ../driver/vulkan/main.cpp ../driver/vulkan/triangle.cpp)
+  target_compile_options(csw-vk PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -fno-rtti)
+  target_link_libraries(csw-vk PRIVATE pntvk_bridge vulkan pthread)
 
   add_executable(csw-sound ../driver/sound/main.cpp)
   target_compile_options(csw-sound PRIVATE -O2 -Wall -Wextra)

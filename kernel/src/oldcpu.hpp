@@ -1,6 +1,9 @@
 #pragma once
 #include <ucontext.h>
 
+#include <utility>
+#include <vector>
+
 #include "nt.hpp"
 
 namespace pn {
@@ -18,7 +21,19 @@ unsigned long processor_features();
 bool run_atomic(ucontext_t* uc);
 bool atomic_only_reads(u32 instruction);
 
-// For POCKETNT_OLD_CPU: makes those instructions in a program's code illegal, in a way run_atomic understands.
-void take_atomics_away(void* code, size_t size);
+// A signal for each of these instructions is slow, and Windows runs millions. So the copies of images that the kernel keeps
+// (image.cpp) are changed on such a processor: a jump stands in the place of the instruction, to a piece behind the image
+// that does the same with load-exclusive and store-exclusive. Only what is surely code is changed; the rest is left to
+// run_atomic. What is after the image is no part of it for the program.
+bool no_atomics();  // this processor lacks them, or is supposed to
+// The pieces for `image`, which is laid out for its preferred address and not relocated yet. `at` is where they will be, from
+// its start. `functions` are start and size of those in tables, `starts` more places where one can begin.
+std::vector<u32> replace_atomics(u8* image, u32 size, const std::vector<std::pair<u32, u32>>& functions,
+                                 const std::vector<u32>& starts, u32 at);
+void pieces_mapped(u64 start, u64 size);
+void pieces_unmapped(u64 start);
+// A signal can find a thread inside such a piece. This brings it back to where the program believes to be: before the
+// instruction, or behind it when its work is done.
+void leave_piece(ucontext_t* uc);
 
 }  // namespace pn

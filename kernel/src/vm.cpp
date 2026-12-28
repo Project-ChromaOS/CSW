@@ -11,6 +11,7 @@
 
 #include "image.hpp"
 #include "log.hpp"
+#include "oldcpu.hpp"
 #include "oldlinux.hpp"
 
 namespace pn {
@@ -269,10 +270,18 @@ NTSTATUS AddressSpace::allocate(u64& base, u64& size, u32 type, u32 prot, const 
             if (host_reserve(start, len) == MAP_FAILED) return st::CONFLICTING_ADDRESSES;
         } else {
             len = align_up(size, kPage);
+            // Browsers keep room for a sandbox, half as much each time that there is not enough. With 39 bits the first that
+            // fits is a quarter of everything, and what comes later, such as Edge's PDF viewer with 64 GB, finds none.
+            if (limit_ <= 1ull << 39 && len >= limit_ / 4) return st::NO_MEMORY;
             u64 lim = zero_bits_limit(where.zero_bits, limit_ - kAllocationGranularity);
+            // The translator takes addresses of 32 bits for granted, also where it does not ask for them. What is not for the
+            // program goes above the 2 GB that most 32-bit programs can use.
+            u64 lowest = where.lowest;
+            if (g_wow_up && !where.zero_bits && !where.highest && !lowest) lowest = 1ull << 31, lim = std::min<u64>(lim, 1ull << 32);
             if (where.highest) lim = std::min(lim, where.highest + 1);
             for (int tries = 0;; ++tries) {
-                start = find_free(len, where.lowest, lim, where.alignment, type & MEM_TOP_DOWN);
+                start = find_free(len, lowest, lim, where.alignment, type & MEM_TOP_DOWN);
+                if (!start && lowest == 1ull << 31) start = find_free(len, lowest = 1ull << 32, lim = limit_ - kAllocationGranularity, where.alignment, false);
                 if (!start) return st::NO_MEMORY;
                 if (host_reserve(start, len) != MAP_FAILED) break;
                 if (tries > 8) return st::NO_MEMORY;
@@ -336,9 +345,14 @@ NTSTATUS AddressSpace::free(u64& base, u64& size, u32 type) {
 
     if (type & MEM_RELEASE) {
         if (alloc.type != MEM_PRIVATE) return st::UNABLE_TO_FREE_VM;
-        if (base != ab || (size && size != alloc.size)) {
-            // Windows only releases whole allocations.
-            return size ? st::UNABLE_TO_FREE_VM : st::FREE_VM_NOT_AT_BASE;
+        if (base != ab && !size) return st::FREE_VM_NOT_AT_BASE;
+        if (const u64 start = align_down(base, kPage), end = align_up(base + size, kPage); size && end - start != alloc.size) {
+            // A part of it, as 32-bit heaps do to have an aligned one: what is before and after stays.
+            if (end > ab + alloc.size) return st::UNABLE_TO_FREE_VM;
+            if (NTSTATUS s = cut_placeholder(start, end - start); !nt_success(s)) return s;
+            base = start;
+            size = 0;
+            return free(base, size, MEM_RELEASE);
         }
         munmap(reinterpret_cast<void*>(ab), alloc.size);
         size = alloc.size;
@@ -455,9 +469,9 @@ bool AddressSpace::query(u64 addr, MemInfo& out) {
 }
 
 NTSTATUS AddressSpace::map_view(u64& base, u64 size, u32 type, u32 prot, int fd, u64 offset, bool shared,
-                                std::shared_ptr<Section> section, u64 zero_bits, u64 committed) {
+                                std::shared_ptr<Section> section, u64 zero_bits, u64 committed, u64 behind) {
     std::lock_guard lk(mu_);
-    u64 len = align_up(size, kPage);
+    u64 len = align_up(size, kPage) + behind;
     int flags = (shared ? MAP_SHARED : MAP_PRIVATE) | (fd < 0 ? MAP_ANONYMOUS : 0);
     u64 start = base;
     if (type & MEM_REPLACE_PLACEHOLDER) {
@@ -476,23 +490,35 @@ NTSTATUS AddressSpace::map_view(u64& base, u64 size, u32 type, u32 prot, int fd,
         // relative to the code. .NET's gives that up for good when it fails once, which is to be early: that it fails first
         // in a dynamic method, late, makes .NET crash when the method is freed.
         u64 low = g_ec && type == MEM_IMAGE && !zero_bits ? 0x3000000000 : 0;
+        if (g_wow_up && !zero_bits) {  // as in allocate(); the DLLs of ARM64 code are above
+            low = type == MEM_IMAGE ? 1ull << 32 : 1ull << 31;
+            if (type != MEM_IMAGE) lim = 1ull << 32;
+        }
         for (int tries = 0;; ++tries) {
             start = find_free(len, low, lim, 0, false);
-            if (!start && low) start = find_free(len, low = 0, lim, 0, false);
+            if (!start && low) start = find_free(len, low = 0, lim = std::max(lim, zero_bits_limit(zero_bits, limit_ - kAllocationGranularity)), 0, false);
             if (!start) return st::NO_MEMORY;
             if (map_at(start, len, host_prot(prot), flags, fd, offset) != MAP_FAILED) break;
             if (tries > 8) return st::NO_MEMORY;
             avoid(start, len);
         }
     }
+    len -= behind;
     regions_[start] = Region{start + len, start, prot, MEM_COMMIT, prot, type};
-    allocs_[start] = Alloc{len, type, std::move(section), offset};
+    allocs_[start] = Alloc{len, type, std::move(section), offset, false, behind};
+    if (behind) regions_[start + len] = Region{start + len + behind, start + len, PAGE_NOACCESS, MEM_RESERVE, 0, MEM_PRIVATE};
     if (committed && committed < len) {
         mprotect(reinterpret_cast<void*>(start + committed), len - committed, PROT_NONE);
         apply(start + committed, start + len, MEM_RESERVE, 0);
     }
     base = start;
     return st::SUCCESS;
+}
+
+void AddressSpace::drop_behind(u64 end, u64 size) {
+    pieces_unmapped(end);
+    munmap(reinterpret_cast<void*>(end), size);
+    regions_.erase(regions_.lower_bound(end), regions_.lower_bound(end + size));
 }
 
 NTSTATUS AddressSpace::unmap_view(u64 base, bool leave_placeholder) {
@@ -504,6 +530,7 @@ NTSTATUS AddressSpace::unmap_view(u64 base, bool leave_placeholder) {
     u64 ab = it->second.alloc_base;
     auto a = allocs_.find(ab);
     if (a == allocs_.end() || a->second.type == MEM_PRIVATE) return st::NOT_MAPPED_VIEW;
+    if (a->second.behind) drop_behind(ab + a->second.size, a->second.behind);
     if (leave_placeholder) return to_placeholder(ab, a->second.size), st::SUCCESS;
     munmap(reinterpret_cast<void*>(ab), a->second.size);
     regions_.erase(regions_.lower_bound(ab), regions_.lower_bound(ab + a->second.size));

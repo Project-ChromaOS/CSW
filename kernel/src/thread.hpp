@@ -25,6 +25,7 @@ struct Process : Object {
     Process() : Object(ObjType::Process) {}
     u64 pid = 0;
     u64 peb = 0;
+    u8 protection = 0;  // PS_PROTECTION
     u64 image_base = 0;
     std::u16string image_path;  // NT path of the main image
     std::atomic<u64> exiting{0};  // the thread that ends the process; the others are stopped
@@ -91,6 +92,7 @@ struct Thread : Object {
     std::shared_ptr<Process> remote;  // the initial thread of a child process
     bool remote_started = false;
     std::shared_ptr<Semaphore> frame_slot;  // DXGI's, that this thread took last: its next present gives it back
+    std::weak_ptr<Semaphore> chain_slot;    // DXGI's for a swap chain that this thread is making (NtCreateCompositionSurfaceHandle)
 };
 
 Process& process();

@@ -21,6 +21,7 @@
 #include <vector>
 #include <unordered_map>
 
+#include "boot.hpp"
 #include "debug.hpp"
 #include "console.hpp"
 #include "image.hpp"
@@ -280,6 +281,22 @@ void dump_state(ucontext_t* uc, u64 addr) {
         logf("  x%-2d %016llx %016llx %016llx %016llx", r, (unsigned long long)m.regs[r],
              (unsigned long long)m.regs[r + 1], (unsigned long long)(r + 2 < 31 ? m.regs[r + 2] : 0),
              (unsigned long long)(r + 3 < 31 ? m.regs[r + 3] : 0));
+    if (g_wow) {
+        u64 esp = m.regs[28];  // xtajit.dll has ESP there; in a system call it is in what wow64.dll keeps
+        if (const u64 cpu = t_self && t_self->teb ? *gp<u64>(t_self->teb + 0x1488) : 0; (esp < 0x10000 || esp >> 32 || !AddressSpace::get().readable(esp, 0x800)) && cpu)
+            esp = *gp<u32>(cpu + 4 + 0xC4);
+        std::string calls;  // what may be return addresses
+        for (u32 i = 0, n = 0; i < 0x400 && n < 48; ++i) {
+            if (!(i & 0x3F) && !AddressSpace::get().readable(esp + i * 4, 0x100)) break;
+            const u32 v = gp<u32>(esp)[i];
+            MemInfo at;
+            if (v < 0x10000 || !AddressSpace::get().query(v, at) || !(at.Protect & 0xF0)) continue;
+            char one[16];
+            std::snprintf(one, sizeof one, " %x", v);
+            calls += one, ++n;
+        }
+        logf("  32-bit: esp=%llx, calls%s", (unsigned long long)esp, calls.c_str());
+    }
     // At -vv, the memory x0, x1, x19 and x20 point at (often the object being worked on).
     if (g_verbose >= 2)
         for (int n : {0, 1, 19, 20}) {
@@ -324,7 +341,9 @@ static bool emulate_sysreg(ucontext_t* uc) {
     if (op != 0xD5300000) return false;  // MRS
     u64 value;
     switch (sysreg) {
-        case 0x5CE8:  // PMCCNTR_EL0 (S3_3_C9_C13_0): virtual count stands in for the cycle counter
+        case 0x5CE8:  // PMCCNTR_EL0 (S3_3_C9_C13_0), the cycle counter: 2 GHz, as the cycles of threads and processes are
+            value = interrupt_time_100ns() * 200;
+            break;
         case 0x5F01:  // CNTPCT_EL0 (S3_3_C14_C0_1): some kernels restrict physical counter access
         case 0x5F02:  // CNTVCT_EL0 (S3_3_C14_C0_2)
             asm volatile("mrs %0, cntvct_el0" : "=r"(value));
@@ -370,16 +389,19 @@ static void on_fault(int sig, siginfo_t* si, void* ucv) {
         siglongjmp(s->back, 1);
     }
     if (host_pc(pc) || !g_ntdll.KiUserExceptionDispatcher) dump_and_die(strsignal(sig), si, uc);
+    leave_piece(uc);
+    pc = uc->uc_mcontext.pc;
     u64 addr = reinterpret_cast<u64>(si->si_addr);
     int code = si->si_code;
     bool stood = false;
-    if (g_ec && sig == SIGBUS && code == BUS_ADRALN && run_unaligned(uc)) return;
+    if ((g_ec || g_wow) && sig == SIGBUS && code == BUS_ADRALN && run_unaligned(uc)) return;
     if (sig == SIGILL) {
         Stand s;
         if (sigsetjmp(s.back, 0) == 0) {
             t_stand = &s;
             const bool done = run_atomic(uc);
             t_stand = nullptr;
+            if (done && g_verbose >= 3) logf("[trap] an atomic instruction at %llx, from %llx", (unsigned long long)pc, (unsigned long long)uc->uc_mcontext.regs[30]);
             if (done || emulate_sysreg(uc)) return;
         } else {
             t_stand = nullptr;
@@ -419,13 +441,14 @@ static void on_fault(int sig, siginfo_t* si, void* ucv) {
             break;
         }
         case SIGILL:
-            if (g_ec && AddressSpace::get().readable(pc, 4) && (*gp<u32>(pc) & ~31u) == 0xD5384240) {  // mrs xN, CurrentEL
+            // mrs xN, CurrentEL: Windows answers 0. Its own libraries ask as they start, and would handle the exception, but
+            // a program that hears of every exception first, such as Java, takes it for its end.
+            if (AddressSpace::get().readable(pc, 4) && (*gp<u32>(pc) & ~31u) == 0xD5384240) {
                 if (const u32 r = *gp<u32>(pc) & 31; r != 31) uc->uc_mcontext.regs[r] = 0;
                 uc->uc_mcontext.pc += 4;
                 return;
             }
             rec.ExceptionCode = st::ILLEGAL_INSTRUCTION;
-            // Windows' own libraries try one as they start (CurrentEL), and handle it.
             if (g_verbose >= 2 && AddressSpace::get().readable(pc, 4))
                 logf("[exception] illegal instruction %08x at pc=%llx", *gp<u32>(pc), (unsigned long long)pc);
             break;
@@ -447,13 +470,13 @@ static void on_fault(int sig, siginfo_t* si, void* ucv) {
                 uc->uc_mcontext.pc += 4;
             } else if (imm == 0xF002) {
                 rec.ExceptionCode = 0xC0000420;  // STATUS_ASSERTION_FAILURE
-            } else if (g_ec && imm >= 0xF800 && imm <= 0xF803) {
+            } else if ((g_ec || g_wow) && imm >= 0xF800 && imm <= 0xF803) {
                 if (run_split_lock(uc, imm & 3)) return;
                 rec.ExceptionCode = st::ACCESS_VIOLATION;
                 rec.NumberParameters = 2;
                 rec.ExceptionInformation[0] = 1;
                 rec.ExceptionInformation[1] = uc->uc_mcontext.regs[0];
-            } else if (g_ec && imm != 0xF000) {  // the translator has some of its own, which are no breakpoints
+            } else if ((g_ec || g_wow) && imm != 0xF000) {  // the translator has some of its own, which are no breakpoints
                 rec.ExceptionCode = st::ILLEGAL_INSTRUCTION;
             } else {
                 rec.ExceptionCode = st::BREAKPOINT;
@@ -861,6 +884,7 @@ static void on_stop(int, siginfo_t*, void* ucv) {
     bool in_program = !host_pc(uc->uc_mcontext.pc);
     if (process().exiting.load(std::memory_order_relaxed)) g_stop_seen.fetch_add(1);
     if (!in_program) return;
+    leave_piece(uc);
     if (stopped()) park();
     if (t_self && t_self->control.load()) obey(t_self, uc), to_emulator(uc);
 }
@@ -1091,6 +1115,7 @@ static void* host_thread_main(void* p) {
     th->tid = static_cast<u64>(gettid()) * 8 + 4;
     *gp<u64>(th->teb + 0x48) = th->tid;   // ClientId.UniqueThread
     *gp<u64>(th->teb + 0x7E0) = th->tid;  // RealClientId.UniqueThread
+    if (g_wow) for (u32 at : {0x24, 0x6B8}) *gp<u32>(th->teb + kWowTeb + at) = static_cast<u32>(th->tid);  // the same two
     register_thread(th);
     sem_post(&si->started);
     if (suspended) {

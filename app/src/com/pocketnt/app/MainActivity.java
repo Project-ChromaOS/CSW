@@ -2,9 +2,11 @@ package com.pocketnt.app;
 
 import android.Manifest;
 import android.app.AlertDialog;
+import android.app.UiModeManager;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
@@ -14,9 +16,10 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Environment;
 import android.os.SystemClock;
 import android.provider.Settings;
+import android.text.SpannableString;
+import android.text.style.RelativeSizeSpan;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -25,6 +28,8 @@ import android.view.WindowManager;
 import android.widget.CheckBox;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -43,6 +48,7 @@ public final class MainActivity extends PanelActivity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        turn();
         boolean fresh = state == null && !session.running();
         session.attach(this);
         pretend(getIntent());
@@ -94,6 +100,11 @@ public final class MainActivity extends PanelActivity {
         main.postDelayed(this::onSeen, 200);  // it draws itself first
     }
 
+    @Override
+    protected int taskbarButton() {
+        return session == null ? 0 : session.menuButton();
+    }
+
     /** The desktop is there: time for what the user should know. */
     private void onSeen() {
         main.removeCallbacks(tooLong);
@@ -103,6 +114,7 @@ public final class MainActivity extends PanelActivity {
         main.postDelayed(() -> {
             if (isDestroyed() || panel == null) return;
             showHint();
+            if (Programs32.look(this)) return;
             SharedPreferences prefs = getSharedPreferences("app", MODE_PRIVATE);
             String told = Gpu.name();
             if (Gpu.fits() || told.equals(prefs.getString("told of gpu", null))) {
@@ -140,12 +152,9 @@ public final class MainActivity extends PanelActivity {
         if (seen) Updates.look(this);
         if (!askedForStorage) return;
         askedForStorage = false;
-        if (Environment.isExternalStorageManager() && panel != null && session.running() && !session.kernel.hasDriveD())
+        if (Older.mayUseFiles(this) && panel != null && session.running() && !session.kernel.hasDriveD())
             new AlertDialog.Builder(this).setMessage(R.string.drive_about)
-                    .setPositiveButton(R.string.drive_restart, (d, w) -> {
-                        session.stop();
-                        launch(null);
-                    })
+                    .setPositiveButton(R.string.drive_restart, (d, w) -> restart())
                     .setNegativeButton(R.string.later, null).show();
     }
 
@@ -164,7 +173,7 @@ public final class MainActivity extends PanelActivity {
         setup = new Setup(this, session.kernel, () -> {
             setup = null;
             showDesktop();
-            if (!Environment.isExternalStorageManager()) askForStorage();
+            if (!Older.mayUseFiles(this)) askForStorage();
         }, !again ? null : () -> {
             setup = null;
             showDesktop();
@@ -187,9 +196,21 @@ public final class MainActivity extends PanelActivity {
 
     private void showDesktop() {
         showPanel();
+        fillBar();
+        // Once the view has its size, so the display can match it.
+        String first = program(getIntent());
+        panel.post(() -> launch(first, () -> receive(getIntent())));
+    }
+
+    @Override
+    protected void fillBar() {
         barButton(R.string.bar_keyboard, () -> panel.toggleKeyboard());
+        barButton(R.string.bar_programs, () -> Programs.show(this, session.kernel.root()));
         addAwakeButton();
         barButton(R.string.bar_display, this::showDisplaySettings);
+        barButton(R.string.bar_mouse, this::toggleMouseMode);
+        addDockButton();
+        addCaptureButton();
         barButton(R.string.bar_own_window, this::popOut);
         barButton(R.string.bar_shortcut, () -> {
             Session.Window w = session.frontWindow();
@@ -197,13 +218,22 @@ public final class MainActivity extends PanelActivity {
             else ProgramActivity.makeShortcut(this, w);
         });
         View storage = barButton(R.string.bar_storage, this::askForStorage);
-        storage.setVisibility(Environment.isExternalStorageManager() ? View.GONE : View.VISIBLE);
+        storage.setVisibility(Older.mayUseFiles(this) ? View.GONE : View.VISIBLE);
+        barButton(R.string.bar_features, () -> Services.show(this));
+        if (Programs32.missing(session.kernel)) barButton(R.string.bar_32, () -> Programs32.show(this));
         barButton(R.string.bar_again, () -> showSetup(false, true));
         barButton(R.string.bar_log, this::showLog);
+        if (Language.canChoose()) {
+            TextView t = (TextView) barButton(R.string.language_app, () -> Language.choose(this));
+            t.setText(getString(R.string.language_sign, t.getText()));
+        }
         barButton(R.string.help, () -> Help.show(this));
-        // Once the view has its size, so the display can match it.
-        String first = program(getIntent());
-        panel.post(() -> launch(first, () -> receive(getIntent())));
+    }
+
+    @Override
+    protected void onLook() {
+        super.onLook();
+        if (setup != null) setup.onLook();
     }
 
     /** The window in front becomes an Android window. */
@@ -225,7 +255,21 @@ public final class MainActivity extends PanelActivity {
         session.showDesktop(size[0], size[1], edge());
     }
 
+    /** Ends Windows and starts it again. */
+    void restart() {
+        session.stop();
+        launch(null);
+    }
+
+    /** An entry of a list: what it is, and below in small letters more about it. */
+    static CharSequence twoLines(String first, String second) {
+        SpannableString s = new SpannableString(first + "\n" + second);
+        s.setSpan(new RelativeSizeSpan(0.75f), first.length() + 1, s.length(), 0);
+        return s;
+    }
+
     /** Has Windows run, and starts a program if there is one to start. */
+    @Override
     void launch(String program) {
         launch(program, null);
     }
@@ -319,6 +363,7 @@ public final class MainActivity extends PanelActivity {
         Gpu.pretend = intent.getStringExtra("gpu");
         Updates.pretendCurrent = intent.getStringExtra("version");
         Updates.pretendLatest = intent.getStringExtra("latest");
+        Updates.pretendApk = intent.getStringExtra("apk");
     }
 
     private void receive(Intent intent) {
@@ -382,6 +427,7 @@ public final class MainActivity extends PanelActivity {
                 .setMessage(R.string.storage_about)
                 .setPositiveButton(R.string.storage_allow, (d, w) -> {
                     askedForStorage = true;
+                    if (Older.askForFiles(this)) return;
                     try {
                         startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
                                 Uri.parse("package:" + getPackageName())));
@@ -394,6 +440,39 @@ public final class MainActivity extends PanelActivity {
 
     private static final int[] SCALE_PRESETS = {0, 100, 125, 150, 175, 200, 225, 250, 300};
     private static final int SCALE_STEP = 5;
+    private static final String PREF_THEME = "theme";
+    private static final String PREF_SHAPE = "display_shape";
+    private static final int[][] SHAPES = {{0, 0}, {16, 9}, {16, 10}, {4, 3}};
+
+    /** The shape of the desktop: an index into SHAPES, of which the first is the screen's own. */
+    private int shape() {
+        int i = getSharedPreferences("app", MODE_PRIVATE).getInt(PREF_SHAPE, 0);
+        return i > 0 && i < SHAPES.length ? i : 0;
+    }
+
+    /** Only here: a program in a window of Android's own fills that. */
+    @Override
+    protected int[] desktopSize() {
+        int[] all = super.desktopSize(), shape = SHAPES[shape()];
+        return shaped(all[0], all[1], shape[0], shape[1]);
+    }
+
+    /** Whether the desktop turns with the phone. Otherwise it lies on its side, as wide as a PC's. */
+    private boolean turns() {
+        return getSharedPreferences("app", MODE_PRIVATE).getBoolean("turns", false);
+    }
+
+    private void turn() {
+        setRequestedOrientation(turns() ? ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR : ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+    }
+
+    private TextView caption(Context ctx, int label) {
+        TextView t = new TextView(ctx);
+        t.setText(label);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        t.setAlpha(0.75f);
+        return t;
+    }
 
     private void showDisplaySettings() {
         final int[] chosen = {savedDisplayScale()};
@@ -422,11 +501,7 @@ public final class MainActivity extends PanelActivity {
         slp.bottomMargin = dp(12);
         root.addView(slider, slp);
 
-        TextView presetsLabel = new TextView(dlgCtx);
-        presetsLabel.setText(R.string.display_presets);
-        presetsLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        presetsLabel.setAlpha(0.75f);
-        root.addView(presetsLabel);
+        root.addView(caption(dlgCtx, R.string.display_presets));
 
         List<TextView> chips = new ArrayList<>();
         int perRow = 3;
@@ -500,12 +575,38 @@ public final class MainActivity extends PanelActivity {
             public void onStopTrackingTouch(SeekBar bar) { }
         });
 
-        CheckBox smoothBox = new CheckBox(dlgCtx);
-        smoothBox.setText(R.string.display_smooth_zoom);
-        smoothBox.setChecked(savedSmoothZoom());
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         blp.topMargin = dp(16);
+        root.addView(caption(dlgCtx, R.string.display_shape), blp);
+        RadioGroup shapes = new RadioGroup(dlgCtx);
+        for (int i = 0; i < SHAPES.length; i++) {
+            RadioButton b = new RadioButton(dlgCtx);
+            b.setId(i + 1);
+            b.setText(i == 0 ? getString(R.string.shape_screen) : SHAPES[i][0] + ":" + SHAPES[i][1]);
+            shapes.addView(b);
+        }
+        shapes.check(shape() + 1);
+        root.addView(shapes);
+
+        root.addView(caption(dlgCtx, R.string.display_theme), blp);
+        // Android keeps the choice, but does not tell it: so it is kept here too.
+        int theme = getSharedPreferences("app", MODE_PRIVATE).getInt(PREF_THEME, UiModeManager.MODE_NIGHT_AUTO);
+        RadioGroup themes = new RadioGroup(dlgCtx);
+        int[] modes = {UiModeManager.MODE_NIGHT_AUTO, UiModeManager.MODE_NIGHT_NO, UiModeManager.MODE_NIGHT_YES};
+        int[] modeNames = {R.string.theme_android, R.string.theme_light, R.string.theme_dark};
+        for (int i = 0; i < modes.length; i++) {
+            RadioButton b = new RadioButton(dlgCtx);
+            b.setId(i + 1);
+            b.setText(modeNames[i]);
+            themes.addView(b);
+            if (modes[i] == theme) themes.check(i + 1);
+        }
+        root.addView(themes);
+
+        CheckBox smoothBox = new CheckBox(dlgCtx);
+        smoothBox.setText(R.string.display_smooth_zoom);
+        smoothBox.setChecked(savedSmoothZoom());
         root.addView(smoothBox, blp);
 
         TextView smoothNote = new TextView(dlgCtx);
@@ -517,6 +618,24 @@ public final class MainActivity extends PanelActivity {
         nlp.topMargin = dp(4);
         root.addView(smoothNote, nlp);
 
+        CheckBox turnBox = new CheckBox(dlgCtx);
+        turnBox.setText(R.string.display_turn);
+        turnBox.setChecked(turns());
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.topMargin = dp(12);
+        root.addView(turnBox, tlp);
+
+        CheckBox clearBox = new CheckBox(dlgCtx);
+        clearBox.setText(R.string.display_clear);
+        clearBox.setChecked(staysClear());
+        root.addView(clearBox, tlp);
+
+        TextView gpu = new TextView(dlgCtx);
+        gpu.setText(Gpu.unfit() ? getString(R.string.display_no_gpu) : getString(R.string.display_gpu, Gpu.name()));
+        gpu.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        root.addView(gpu, blp);
+
         refresh.run();
 
         builder
@@ -524,11 +643,20 @@ public final class MainActivity extends PanelActivity {
                 .setView(scroll)
                 .setPositiveButton(R.string.display_apply, (d, w) -> {
                     boolean smooth = smoothBox.isChecked();
+                    int mode = modes[themes.getCheckedRadioButtonId() - 1];
                     getSharedPreferences("app", MODE_PRIVATE).edit()
                             .putInt(PREF_DISPLAY_SCALE, chosen[0])
                             .putBoolean(PREF_SMOOTH_ZOOM, smooth)
+                            .putInt(PREF_THEME, mode)
+                            .putInt(PREF_SHAPE, shapes.getCheckedRadioButtonId() - 1)
+                            .putBoolean("turns", turnBox.isChecked())
+                            .putBoolean("stay clear", clearBox.isChecked())
                             .apply();
+                    Older.theme(MainActivity.this, mode);
                     if (panel != null) panel.setSmoothWhenZoomed(smooth);
+                    turn();
+                    if (panel != null) keepClear(panel.getRootWindowInsets());
+                    onSize();  // the shape
                     boolean scaleChanged = configuredDpi() != session.dpi() || (chosen[0] > 0) != sessionUsedCustomScale();
                     if (session.running() && scaleChanged) {
                         new AlertDialog.Builder(this)

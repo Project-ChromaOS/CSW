@@ -106,6 +106,7 @@ void Wim::read_resource(const Resource& r, const std::function<bool(u64, const u
         return;
     }
     if (!r.size) return;
+    if (!chunk_) fail("The image is damaged.");  // it says that nothing in it is packed
     const u64 count = (r.size + chunk_ - 1) / chunk_;
     const u32 width = r.size > 0xFFFFFFFFull ? 8 : 4;
     const u64 table = (count - 1) * width;
@@ -253,7 +254,7 @@ void Wim::read_xml(const Resource& r) {
 
 std::unique_ptr<Node> Wim::read_node(const std::vector<u8>& d, u64& at, u64& below, bool& end) const {
     end = false;
-    if (at + 8 > d.size()) fail("The image is damaged: a directory is cut off.");
+    if (at > d.size() || d.size() - at < 8) fail("The image is damaged: a directory is cut off.");
     const u8* p = d.data() + at;
     const u64 length = le64(p);
     if (length < 8) return end = true, nullptr;
@@ -322,7 +323,8 @@ u64 Wim::size_of(const Sha1& hash) const {
     return it->second.r.size;
 }
 
-void Wim::extract(std::vector<Wanted> wanted, int threads, const std::function<bool(u64)>& progress) const {
+void Wim::extract(std::vector<Wanted> wanted, int threads, const std::function<bool(u64)>& progress,
+                  const std::function<void(u64)>& packed) const {
     static const Sha1 none{};
     struct Piece {
         u64 at;  // in the chunk's unpacked bytes
@@ -377,6 +379,12 @@ void Wim::extract(std::vector<Wanted> wanted, int threads, const std::function<b
         auto at = [](const Job& j) { return j.alone ? j.r->at : j.solid->chunks[j.chunk]; };
         return at(a) < at(b);
     });
+
+    if (packed) {
+        u64 all = 0;
+        for (const Job& j : jobs) all += j.alone ? j.r->packed : j.solid->chunks[j.chunk + 1] - j.solid->chunks[j.chunk];
+        packed(all);
+    }
 
     std::atomic<size_t> next{0};
     std::atomic<bool> stop{false};

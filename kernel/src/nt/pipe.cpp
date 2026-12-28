@@ -71,8 +71,12 @@ std::string address_base(const std::u16string& name) {
         struct stat sb;
         return fstat(win32k::kSessionFd, &sb) == 0 ? static_cast<u64>(sb.st_ino) : static_cast<u64>(getpid());
     }();
+    std::u16string upper = upcase(name);
+    // Other names of the pipe of lsass, as the registry has them for the driver (Services\Npfs\Aliases).
+    for (const char16_t* alias : {u"LSARPC", u"SAMR", u"NETLOGON"})
+        if (upper == alias) upper = u"LSASS";
     u64 h = 0xCBF29CE484222325;
-    for (char16_t ch : upcase(name)) h = (h ^ ch) * 0x100000001B3;
+    for (char16_t ch : upper) h = (h ^ ch) * 0x100000001B3;
     char buf[80];
     std::snprintf(buf, sizeof buf, "pocketnt-pipe.%llx.%016llx.", static_cast<unsigned long long>(session),
                   static_cast<unsigned long long>(h));
@@ -270,6 +274,15 @@ NTSTATUS pipe_open(const std::u16string& name, u32 access, u32 options, std::sha
         if (address_taken(address)) any = true, missing = 0;
         else ++missing;
     }
+    if (!any && upcase(name) == u"WKSSVC" && win32k::want_services()) {  // it starts when it is asked for
+        static std::atomic<bool> gave_up{false};
+        win32k::want_workstation();
+        for (int k = 0; k < 600 && !gave_up; ++k) {
+            ::usleep(15000);
+            if (address_taken(base + "1") || address_taken(base + "2")) return pipe_open(name, access, options, out);
+        }
+        gave_up = true;
+    }
     return any ? PIPE_NOT_AVAILABLE : st::OBJECT_NAME_NOT_FOUND;  // all busy: WaitNamedPipe, then again
 }
 
@@ -316,7 +329,13 @@ NTSYS(NtCreateNamedPipeFile) {
             if (inst->marker < 0 && errno != EADDRINUSE) return st::INSUFFICIENT_RESOURCES;
         }
         if (inst->marker < 0) return only ? st::ACCESS_DENIED : INSTANCE_NOT_AVAILABLE;
-        fd = listener(inst->address, messages);
+        // RPC keeps an instance that can neither be read nor written, so that the name stays its own. No client is to get it.
+        if (c.arg32(1) & (0xC0000000 | 0x10000000 | 0x02000000 | 0x3)) {
+            fd = listener(inst->address, messages);
+        } else {
+            fd = ::socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+            inst->state = PipeState::Disconnected;
+        }
         if (fd < 0) return st::INSUFFICIENT_RESOURCES;
     }
     auto f = pipe_file(fd, name, c.arg32(6), messages);
@@ -324,7 +343,7 @@ NTSYS(NtCreateNamedPipeFile) {
     f->pipe = inst;
     f->access = c.arg32(1);
     u64 attrs = c.arg(2);
-    *gp<u64>(c.arg(0)) = handles().insert(f, c.arg32(1), attrs ? gp<ObjectAttributes>(attrs)->Attributes : 0);
+    put_word(c.arg(0), handles().insert(f, c.arg32(1), attrs ? gp<ObjectAttributes>(attrs)->Attributes : 0));
     put_iosb(c.arg(3), st::SUCCESS, 2 /* FILE_CREATED */);
     PN_TRACE("    pipe %s", narrow(name).c_str());
     return st::SUCCESS;
@@ -499,7 +518,8 @@ NTSTATUS wait_for_instance(u64 in, u32 in_len) {
 
 constexpr u32 FSCTL_PIPE_DISCONNECT = 0x110004, FSCTL_PIPE_LISTEN = 0x110008,
               FSCTL_PIPE_PEEK = 0x11400C, FSCTL_PIPE_TRANSCEIVE = 0x11C017, FSCTL_PIPE_WAIT = 0x110018,
-              FSCTL_PIPE_IMPERSONATE = 0x11001C, FSCTL_PIPE_GET_CONNECTION_ATTRIBUTE = 0x110030;
+              FSCTL_PIPE_IMPERSONATE = 0x11001C, FSCTL_PIPE_GET_PIPE_ATTRIBUTE = 0x110028,
+              FSCTL_PIPE_GET_CONNECTION_ATTRIBUTE = 0x110030;
 
 NTSTATUS pipe_fsctl(Call& c, const std::shared_ptr<File>& file, u32 code, u64 in, u32 in_len, u64 out, u32 out_len, u64& info,
                     bool& completed) {
@@ -574,14 +594,20 @@ NTSTATUS pipe_fsctl(Call& c, const std::shared_ptr<File>& file, u32 code, u64 in
             c.th->token = t;
             return st::SUCCESS;
         }
-        case FSCTL_PIPE_GET_CONNECTION_ATTRIBUTE: {  // "ClientProcessId" and the like
-            std::string what(gp<char>(in), strnlen(gp<char>(in), in_len));
-            if (what != "ClientProcessId" && what != "ServerProcessId") return st::OBJECT_NAME_NOT_FOUND;
+        case FSCTL_PIPE_GET_PIPE_ATTRIBUTE:          // "ServerProcessId", "ServerSessionId"
+        case FSCTL_PIPE_GET_CONNECTION_ATTRIBUTE: {  // "ClientProcessId", "ClientSessionId"
+            const std::string what(gp<char>(in), strnlen(gp<char>(in), in_len)), whose = code == FSCTL_PIPE_GET_PIPE_ATTRIBUTE ? "Server" : "Client";
+            const bool session = what == whose + "SessionId";
+            if (!session && what != whose + "ProcessId") return st::OBJECT_NAME_NOT_FOUND;
             if (out_len < 4) return st::BUFFER_TOO_SMALL;
-            ucred who{};
-            socklen_t n = sizeof who;
-            getsockopt(f.fd, SOL_SOCKET, SO_PEERCRED, &who, &n);
-            u64 pid = static_cast<u64>(who.pid) * 8;
+            u64 pid = process().pid;
+            if ((whose == "Server") != !!f.pipe) {  // the other end's
+                ucred who{};
+                socklen_t n = sizeof who;
+                getsockopt(f.fd, SOL_SOCKET, SO_PEERCRED, &who, &n);
+                pid = static_cast<u64>(who.pid) * 8;
+            }
+            if (session) pid = 1;  // there is one session
             info = std::min<u32>(out_len, 8);
             std::memcpy(gp<void>(out), &pid, info);
             return st::SUCCESS;

@@ -2,7 +2,7 @@
 
 #include <stdio.h>
 
-extern "C" __declspec(dllimport) long NtDisplayString(void*);
+extern "C" __declspec(dllimport) long WINAPI NtDisplayString(void*);
 void say(const char* f, ...) {
     char s[300];
     va_list a;

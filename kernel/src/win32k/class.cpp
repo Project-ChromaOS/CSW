@@ -34,7 +34,7 @@ constexpr u64 extra = 0x58;
 
 }  // namespace
 
-Name read_name(u64 p) {
+Name read_name(u64 p, bool large) {
     Name n;
     if (!p) return n;
     if (p < 0x10000) {
@@ -47,8 +47,7 @@ Name read_name(u64 p) {
         n.atom = static_cast<u16>(buf);
         return n;
     }
-    bool ansi = (*gp<u32>(p + 4) & 0x80000000u) != 0;  // LARGE_STRING.bAnsi (a UNICODE_STRING's MaximumLength
-                                                       // is 16 bits, so this bit is the padding there)
+    const bool ansi = large && (*gp<u32>(p + 4) & 0x80000000u);  // bAnsi; padding in a UNICODE_STRING, which may hold anything
     if (!buf) return n;
     if (ansi) {
         n.text = cp_to_utf16(g_config.acp, std::string(gp<char>(buf), *gp<u32>(p)));
@@ -224,6 +223,11 @@ NTSYS(NtUserUnregisterClass) {
         return 0;
     }
     std::erase(classes().all, k);
+    if (const u64 menu = c.arg(2)) {  // user32 frees the names it had made
+        *gp<u64>(menu) = *gp<u64>(k->cls + cls::menuNameA);
+        *gp<u64>(menu + 8) = *gp<u64>(k->cls + cls::menuNameW);
+        *gp<u64>(menu + 16) = 0;
+    }
     heap_free(k->cls);
     shm_delete(k);
     return 1;

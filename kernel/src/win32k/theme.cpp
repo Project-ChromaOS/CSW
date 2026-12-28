@@ -66,18 +66,22 @@ NTSYS(NtUserLoadUserApiHook) {
         std::memcpy(in.text + 260, api_hook().init, sizeof api_hook().init);
     }
     // The callback runs in this address space and can read the strings where they are.
-    auto point = [](UnicodeString& us, const char16_t* text) {
-        us.Length = static_cast<u16>(std::char_traits<char16_t>::length(text) * 2);
-        us.MaximumLength = us.Length + 2;
-        us.Buffer = reinterpret_cast<u64>(text);
-    };
-    point(in.dll, in.text);
-    point(in.init, in.text + 260);
     thread_local bool busy = false;
     if (busy) return 0;
     busy = true;
+    // A 32-bit one only sees what is low.
+    const u64 low = g_wow ? heap_alloc(sizeof in.text) : 0;
+    if (low) std::memcpy(gp<void>(low), in.text, sizeof in.text);
+    auto point = [&](UnicodeString& us, const char16_t* text) {
+        us.Length = static_cast<u16>(std::char_traits<char16_t>::length(text) * 2);
+        us.MaximumLength = us.Length + 2;
+        us.Buffer = low ? low + static_cast<u64>(text - in.text) * 2 : reinterpret_cast<u64>(text);
+    };
+    point(in.dll, in.text);
+    point(in.init, in.text + 260);
     std::vector<u8> out;
     user_callback(c, CB_ClientLoadLibrary, &in, sizeof in, &out);
+    if (low) heap_free(low);
     busy = false;
     u64 module = 0;
     if (out.size() >= 8) std::memcpy(&module, out.data(), 8);

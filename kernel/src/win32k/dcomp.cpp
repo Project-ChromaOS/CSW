@@ -77,6 +77,7 @@ struct Surface : pn::Object {
     Surface() : pn::Object(pn::ObjType::Other) { kind = kKind; }
     std::mutex mu;
     std::shared_ptr<Frame> frame;
+    std::shared_ptr<Semaphore> slot;  // of the swap chain, see frame_shown
     void set(std::shared_ptr<Frame> f) {
         std::lock_guard lk(mu);
         frame = std::move(f);
@@ -438,6 +439,21 @@ void visual(Canvas& cv, const Resource& v, const Matrix& parent, Box clip, float
 bool Channel::draw() {
     UserGuard user;  // first, as in every service that comes here
     std::lock_guard lk(mu);
+    size_t max_need = 0;
+    for (auto& [hwnd, root] : roots) {
+        if (!root) continue;
+        Window* w = window(hwnd);
+        if (!w) continue;
+        i32 cx = w->client().width(), cy = w->client().height();
+        if (cx <= 0 || cy <= 0 || cx > 8192 || cy > 8192) continue;
+        max_need = std::max(max_need, size_t(cx) * size_t(cy));
+    }
+    if (max_need == 0) {
+        if (!sheet.empty()) std::vector<u32>().swap(sheet);
+        return false;
+    }
+    if (sheet.capacity() > max_need * 4 && sheet.capacity() > (256u << 10))
+        std::vector<u32>(max_need, 0).swap(sheet);
     bool moves = false;
     for (auto& [hwnd, root] : roots) {
         if (!root) continue;
@@ -454,7 +470,7 @@ bool Channel::draw() {
         }
         w->top()->overlays = true;
         // Drawn aside first: only what is different from before goes to the screen.
-        sheet.assign(size_t(cx) * cy, 0);
+        sheet.assign(size_t(cx) * size_t(cy), 0);
         Canvas cv{sheet.data(), cx, cy, now_ns()};
         visual(cv, *root, {}, {0, 0, float(cx), float(cy)}, 1, 0);
         moves |= cv.moves;
@@ -548,6 +564,14 @@ bool show_frame(u64 surface, std::shared_ptr<Frame> f) {
     else redraw_soon();
     return true;
 }
+// A program may wait until its swap chain takes another frame (IDXGISwapChain2::GetFrameLatencyWaitableObject): for a semaphore,
+// up to 40, that DXGI makes just before the chain's surface, on the same thread. No present names it.
+void frame_shown(u64 surface) {
+    auto s = object_as<Surface>(surface);
+    if (!s || !s->slot) return;
+    std::lock_guard lk(wait_mutex());
+    s->slot->add(1, nullptr);
+}
 void show_texture(std::shared_ptr<Frame> f) {
     std::shared_ptr<Surface> s;
     {
@@ -564,7 +588,9 @@ void show_texture(std::shared_ptr<Frame> f) {
 // NtCreateCompositionSurfaceHandle(OBJECT_ATTRIBUTES*, access, handle* out)
 NTSYS(NtCreateCompositionSurfaceHandle) {
     if (!c.arg(2)) return st::INVALID_PARAMETER;
-    *gp<u64>(c.arg(2)) = handles().insert(std::make_shared<Surface>(), c.arg32(1));
+    auto s = std::make_shared<Surface>();
+    if (c.th) s->slot = std::exchange(c.th->chain_slot, {}).lock();
+    put_word(c.arg(2), handles().insert(s, c.arg32(1)));
     return st::SUCCESS;
 }
 NTSYS(NtBindCompositionSurface) { return object_as<Surface>(c.arg(0)) ? st::SUCCESS : st::INVALID_HANDLE; }
@@ -574,7 +600,7 @@ NTSYS(NtUnBindCompositionSurface) { return object_as<Surface>(c.arg(0)) ? st::SU
 // next goes to that surface. dcomp.dll never asks for the token itself.
 NTSYS(NtTokenManagerCreateCompositionTokenHandle) {
     if (!c.arg(0)) return st::INVALID_PARAMETER;
-    auto s = object_as<Surface>(*gp<u64>(c.arg(0)));
+    auto s = object_as<Surface>(get_word(c.arg(0)));
     if (!s) return st::INVALID_HANDLE;
     std::lock_guard lk(g_mu);
     g_token_surface = s;
@@ -585,16 +611,16 @@ NTSYS(NtTokenManagerCreateCompositionTokenHandle) {
 NTSYS(NtDCompositionCreateChannel) {
     if (!c.arg(0) || !c.arg(1) || !c.arg(2)) return st::INVALID_PARAMETER;
     auto ch = std::make_shared<Channel>();
-    ch->size = std::clamp<u64>(*gp<u64>(c.arg(1)), 0x1000, 0x100000);
+    ch->size = std::clamp<u64>(get_word(c.arg(1)), 0x1000, 0x100000);
     NTSTATUS s = AddressSpace::get().allocate(ch->batch, ch->size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     if (!nt_success(s)) return s;
     {
         std::lock_guard lk(g_mu);
         g_channels.push_back(ch);
     }
-    *gp<u64>(c.arg(1)) = ch->size;
-    *gp<u64>(c.arg(2)) = ch->batch;
-    *gp<u64>(c.arg(0)) = handles().insert(ch, 0x1F0003);
+    put_word(c.arg(1), ch->size);
+    put_word(c.arg(2), ch->batch);
+    put_word(c.arg(0), handles().insert(ch, 0x1F0003));
     return st::SUCCESS;
 }
 NTSYS(NtDCompositionDestroyChannel) {
@@ -641,7 +667,7 @@ NTSYS(NtDCompositionCreateAndBindSharedSection) {
     if (!r) return st::INVALID_PARAMETER;
     r->section = std::move(keep);
     r->section_size = size;
-    *gp<u64>(c.arg(3)) = handles().insert(sec, 0xF001F);
+    put_word(c.arg(3), handles().insert(sec, 0xF001F));
     return st::SUCCESS;
 }
 
@@ -690,7 +716,7 @@ NTSYS(NtUserCreateDCompositionHwndTarget) {
     if (!window(c.arg(0)) || !c.arg(2)) return 0;
     auto t = std::make_shared<Target>();
     t->hwnd = c.arg(0);
-    *gp<u64>(c.arg(2)) = handles().insert(t, 0x1F0003);
+    put_word(c.arg(2), handles().insert(t, 0x1F0003));
     return 1;
 }
 NTSYS(NtUserDestroyDCompositionHwndTarget) { return 1; }

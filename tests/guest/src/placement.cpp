@@ -5,7 +5,7 @@
 #pragma comment(lib, "user32")
 
 static int g_same, g_other, g_sizes;
-static bool g_tell;
+static bool g_tell, g_least;
 
 static void look(HWND w, bool print) {
     WINDOWPLACEMENT p = {sizeof p};
@@ -23,6 +23,10 @@ static void look(HWND w, bool print) {
 
 static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
     if (g_tell && m == WM_SIZE && a == SIZE_RESTORED) ++g_sizes, look(w, false);
+    if (g_least && m == WM_GETMINMAXINFO) {
+        reinterpret_cast<MINMAXINFO*>(b)->ptMinTrackSize = {240, 180};
+        return 0;
+    }
     return DefWindowProcW(w, m, a, b);
 }
 
@@ -58,6 +62,11 @@ int main() {
     SetWindowPlacement(w, &p);
     GetWindowRect(w, &is);
     printf("put back where it was: %s\n", EqualRect(&was, &is) ? "yes" : "no");
+    g_tell = false;  // Task Manager puts its window at 0 x 0, and counts on Windows to make it as large as it has to be
+    g_least = true;
+    SetWindowPos(w, 0, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOZORDER);
+    GetWindowRect(w, &is);
+    printf("the least size: %ldx%ld\n", is.right - is.left, is.bottom - is.top);
     SystemParametersInfoW(SPI_SETWORKAREA, 0, &before, 0);
     printf("the same %d times, different %d times, sizes heard: %s\n", g_same, g_other, g_sizes >= 3 ? "yes" : "no");
     return g_other;

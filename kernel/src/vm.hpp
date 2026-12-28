@@ -57,9 +57,10 @@ public:
 
     // Maps a view and records it. fd < 0 means anonymous zero memory. Every page of the
     // view starts committed with `prot`, but for those from `committed` on (0: all are): committing
-    // them later makes the section's file longer.
+    // them later makes the section's file longer. `behind`: so much more of the file follows the view, as code that is ours
+    // and that programs see as reserved memory. It goes with the view.
     NTSTATUS map_view(u64& base, u64 size, u32 type, u32 prot, int fd, u64 offset, bool shared,
-                      std::shared_ptr<Section> section, u64 zero_bits = 0, u64 committed = 0);
+                      std::shared_ptr<Section> section, u64 zero_bits = 0, u64 committed = 0, u64 behind = 0);
     NTSTATUS unmap_view(u64 base, bool leave_placeholder = false);
     std::shared_ptr<Section> section_at(u64 addr);
     std::vector<std::shared_ptr<Section>> sections();  // of all views
@@ -87,10 +88,12 @@ private:
         u64 offset = 0;  // of the view in the section's file
         // Address space held for something to be put there. Programs cut placeholders up and join them again.
         bool placeholder = false;
+        u64 behind = 0;  // what map_view was told
     };
 
     Alloc* placeholder_at(u64 base, u64 size);
     void to_placeholder(u64 start, u64 size);
+    void drop_behind(u64 end, u64 size);
     NTSTATUS cut_placeholder(u64 start, u64 size);
     NTSTATUS join_placeholders(u64 start, u64 size);
 
@@ -102,7 +105,7 @@ private:
     void avoid(u64 base, u64 size);
     bool host_overlaps(u64 base, u64 size) const;
 
-    std::mutex mu_;
+    std::recursive_mutex mu_;
     u64 limit_ = 1ull << 39;
     std::map<u64, Region> regions_;  // key: start
     std::map<u64, Alloc> allocs_;    // key: allocation base

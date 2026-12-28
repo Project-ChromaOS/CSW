@@ -1,6 +1,7 @@
 // The clipboard: one per session. Data in global memory is kept as copies in the session;
 // text also goes in and out to the phone's own clipboard (host.cpp).
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 #include "../boot.hpp"
@@ -15,8 +16,10 @@ namespace {
 struct ClipItem {
     u32 format = 0;
     u64 handle = 0;     // a memory handle (TYPE_CLIPDATA), or what the program gave
+    bool from_phone = false;
     bool global = false;
     bool delayed = false;  // the owner renders it when asked
+    bool made = false;     // here, from what the program gave
     i32 bmp_w = 0, bmp_h = 0;  // CF_BITMAP: its pixels, since GDI objects belong to a process
     svector<u32> pixels;
 };
@@ -62,21 +65,122 @@ ClipItem* find(u32 format) {
 }
 
 bool is_text(u32 f) { return f == 1 || f == 7 || f == 13; }
+bool is_picture(u32 f) { return f == 2 || f == 8 || f == 17; }  // CF_BITMAP, CF_DIB, CF_DIBV5
 
-// The item a format is had from: itself, or for text any other text format.
+// The item a format is had from: itself, or for text and for pictures another format of the kind.
 ClipItem* source(u32 format) {
     if (ClipItem* i = find(format)) return i;
     if (is_text(format))
         for (u32 f : {13u, 1u, 7u})
             if (ClipItem* i = find(f)) return i;
+    if (is_picture(format))
+        for (u32 f : {8u, 17u, 2u})
+            if (ClipItem* i = find(f)) return i;
     return nullptr;
 }
 
-void put(ClipItem* n) {
-    if (ClipItem* old = find(n->format)) {
-        std::erase(clip().items, old);
-        drop(old);
+struct Picture {
+    i32 w = 0, h = 0;
+    std::vector<u32> pixels;  // from the top
+};
+
+// Of a picture in memory: 24 or 32 bits, blue first, with any of the headers, and with masks only if they say the same.
+Picture read_dib(const u8* data, u64 size) {
+    u32 h[10], masks[3] = {0xFF0000, 0xFF00, 0xFF};
+    if (size < sizeof h) return {};
+    std::memcpy(h, data, sizeof h);
+    const u32 bits = h[3] >> 16;
+    const i32 w = static_cast<i32>(h[1]), tall = static_cast<i32>(h[2]);
+    if ((h[0] != 40 && h[0] != 108 && h[0] != 124) || size < h[0] || (bits != 24 && bits != 32) || (h[4] != 0 && h[4] != 3)) return {};
+    if (w <= 0 || w > 16384 || !tall || tall < -16384 || tall > 16384) return {};
+    u64 at = h[0];
+    if (h[4] == 3) {
+        if (size < 52) return {};
+        std::memcpy(masks, data + 40, sizeof masks);
+        if (h[0] == 40) at = 52;
     }
+    const i32 height = tall < 0 ? -tall : tall;
+    const u64 step = bits / 8, stride = (w * step + 3) & ~u64{3};
+    if (masks[0] != 0xFF0000 || masks[1] != 0xFF00 || masks[2] != 0xFF || size - at < stride * height) return {};
+    Picture p{w, height, std::vector<u32>(size_t(w) * height)};
+    for (i32 y = 0; y < height; ++y) {
+        const u8* from = data + at + stride * (tall < 0 ? y : height - 1 - y);
+        u32* to = p.pixels.data() + size_t(y) * w;
+        for (i32 x = 0; x < w; ++x, from += step) to[x] = from[0] | from[1] << 8 | from[2] << 16 | (bits == 32 ? from[3] : 0xFFu) << 24;
+    }
+    return p;
+}
+
+Picture picture(ClipItem* i) {
+    if (!i || i->delayed) return {};
+    if (i->format == 2) return {i->bmp_w, i->bmp_h, {i->pixels.begin(), i->pixels.end()}};
+    u64 obj = i->global ? handle_object(i->handle, TYPE_CLIPDATA) : 0;
+    return obj ? read_dib(gp<u8>(obj + 16), *gp<u64>(obj + 8)) : Picture{};
+}
+
+// As CF_DIB, or as CF_DIBV5, both with 32 bits and from the bottom, as every program reads them.
+std::string write_dib(const Picture& p, bool v5) {
+    const u32 header = v5 ? 124 : 40;
+    std::string s(header + p.pixels.size() * 4, '\0');
+    const u32 h[] = {header, static_cast<u32>(p.w), static_cast<u32>(p.h), 32u << 16 | 1, v5 ? 3u : 0u, static_cast<u32>(p.pixels.size() * 4)};
+    std::memcpy(s.data(), h, sizeof h);
+    if (v5) {
+        const u32 masks[] = {0xFF0000, 0xFF00, 0xFF, 0xFF000000, 0x73524742 /*LCS_sRGB*/};
+        std::memcpy(s.data() + 40, masks, sizeof masks);
+        const u32 intent = 4;  // LCS_GM_IMAGES
+        std::memcpy(s.data() + 108, &intent, 4);
+    }
+    for (i32 y = 0; y < p.h; ++y) std::memcpy(s.data() + header + size_t(p.h - 1 - y) * p.w * 4, p.pixels.data() + size_t(y) * p.w, size_t(p.w) * 4);
+    return s;
+}
+
+// The picture in another format than it was given in. It stays, for whoever asks next.
+ClipItem* converted(ClipItem* from, u32 format) {
+    Picture p = picture(from);
+    if (p.pixels.empty()) return nullptr;
+    auto* i = shm_new<ClipItem>();
+    i->format = format;
+    i->made = true;
+    i->from_phone = from->from_phone;
+    if (format == 2) {
+        i->bmp_w = p.w;
+        i->bmp_h = p.h;
+        i->pixels.assign(p.pixels.begin(), p.pixels.end());
+    } else {
+        const std::string s = write_dib(p, format == 17);
+        i->global = true;
+        i->handle = mem_handle(s.data(), s.size());
+    }
+    clip().items.push_back(i);
+    return i;
+}
+
+// No more than so many pixels: each is the mean of those it stands for.
+Picture smaller(Picture p, double most) {
+    const double by = std::max({std::sqrt(double(p.w) * p.h / most), p.w / 4096.0, p.h / 4096.0});
+    if (by <= 1) return p;
+    Picture q{std::max(1, static_cast<i32>(p.w / by)), std::max(1, static_cast<i32>(p.h / by)), {}};
+    q.pixels.resize(size_t(q.w) * q.h);
+    for (i32 y = 0; y < q.h; ++y)
+        for (i32 x = 0; x < q.w; ++x) {
+            const i32 x0 = i32(i64(x) * p.w / q.w), x1 = std::max(x0 + 1, i32(i64(x + 1) * p.w / q.w));
+            const i32 y0 = i32(i64(y) * p.h / q.h), y1 = std::max(y0 + 1, i32(i64(y + 1) * p.h / q.h));
+            u32 sum[4] = {}, n = u32(x1 - x0) * u32(y1 - y0), v = 0;
+            for (i32 b = y0; b < y1; ++b)
+                for (i32 a = x0; a < x1; ++a)
+                    for (int k = 0; k < 4; ++k) sum[k] += p.pixels[size_t(b) * p.w + a] >> (k * 8) & 255;
+            for (int k = 0; k < 4; ++k) v |= sum[k] / n << (k * 8);
+            q.pixels[size_t(y) * q.w + x] = v;
+        }
+    return q;
+}
+
+void put(ClipItem* n) {
+    std::erase_if(clip().items, [n](ClipItem* i) {
+        if (i->format != n->format && !(i->made && is_picture(n->format))) return false;
+        drop(i);
+        return true;
+    });
     clip().items.push_back(n);
     ++clip().sequence;
     clip().changed = true;
@@ -105,6 +209,67 @@ void clipboard_gone(u32 pid) {
         return true;
     });
     std::erase_if(k.listeners, [](u64 h) { return !window(h); });
+}
+
+// Only packed, uncompressed CF_DIB. Bound both the shared allocation and the line sent to the display.
+constexpr size_t kMaxDib = 40 + 12 * 1024 * 1024;
+static bool valid_dib(const char* data, size_t size) {
+    if (size < 40 || size > kMaxDib) return false;
+    u32 h[10];
+    std::memcpy(h, data, sizeof h);
+    if (h[0] != 40 || h[4] || h[8] || h[9]) return false;
+    if (h[3] != ((24u << 16) | 1u) && h[3] != ((32u << 16) | 1u)) return false;
+    const u32 w = h[1], height = (h[2] >> 31) ? 0u - h[2] : h[2];
+    if (!w || w > 4096 || !height || height > 4096) return false;
+    const size_t stride = (w * (h[3] >> 19) + 3) & ~3u;
+    return size == 40 + stride * height && (!h[5] || h[5] == size - 40);
+}
+
+static int digit(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    return -1;
+}
+
+static std::string decode_dib(const std::string& line) {
+    if (line.size() < 82 || line.size() > 2 + 2 * kMaxDib || line.size() % 2) return {};
+    std::string data((line.size() - 2) / 2, '\0');
+    for (size_t i = 0; i < data.size(); ++i) {
+        int hi = digit(line[2 + i * 2]), lo = digit(line[3 + i * 2]);
+        if (hi < 0 || lo < 0) return {};
+        data[i] = static_cast<char>(hi * 16 + lo);
+    }
+    if (!valid_dib(data.data(), data.size())) return {};
+    return data;
+}
+
+std::string clipboard_image() {
+    ClipItem* i = source(8);
+    if (!i || i->from_phone) return {};
+    const Picture p = smaller(picture(i), (kMaxDib - 40) / 4);
+    if (p.pixels.empty()) return {};
+    const std::string data = write_dib(p, false);
+    constexpr char hex[] = "0123456789abcdef";
+    std::string line = "I ";
+    line.reserve(2 + data.size() * 2);
+    for (const char v : data) {
+        line.push_back(hex[static_cast<u8>(v) >> 4]);
+        line.push_back(hex[v & 15]);
+    }
+    return line;
+}
+
+void clipboard_set_image(const std::string& line) {
+    std::string data = decode_dib(line);
+    if (data.empty() || clip().open_thread) return;
+    auto* i = shm_new<ClipItem>();
+    i->format = 8;
+    i->global = i->from_phone = true;
+    i->handle = mem_handle(data.data(), data.size());
+    clear();
+    clip().owner = 0;
+    put(i);
+    announce();
 }
 
 bool clipboard_text(std::u16string& s) {
@@ -231,6 +396,7 @@ NTSYS(NtUserGetClipboardData) {
         i = find(f);
         if (i && i->delayed) i = nullptr;
     }
+    if (i && is_picture(i->format) && i->format != c.arg32(0)) i = converted(i, c.arg32(0));
     if (!i) return 0;
     if (u64 p = c.arg(1)) {
         gp<u32>(p)[0] = i->format;
@@ -251,11 +417,16 @@ NTSYS(NtUserIsClipboardFormatAvailable) { return source(c.arg32(0)) != nullptr; 
 
 static std::vector<u32> formats() {
     std::vector<u32> v;
-    bool text = false;
+    bool text = false, pictures = false;
     for (ClipItem* i : clip().items) {
+        if (i->made) continue;
         v.push_back(i->format);
         text = text || is_text(i->format);
+        pictures = pictures || is_picture(i->format);
     }
+    if (pictures)
+        for (u32 f : {8u, 17u, 2u})
+            if (std::find(v.begin(), v.end(), f) == v.end()) v.push_back(f);
     if (text)
         for (u32 f : {13u, 1u, 7u})
             if (std::find(v.begin(), v.end(), f) == v.end()) v.push_back(f);

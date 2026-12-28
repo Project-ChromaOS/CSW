@@ -14,4 +14,5 @@ down vk 11 scan 1d extended
 up   vk 11 scan 1d extended
 down vk 10 scan 36
 up   vk 10 scan 36
+source of a message: 14 right, 0 wrong
 [exit 0]

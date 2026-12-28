@@ -1,7 +1,10 @@
 // The taskbar: Start, the task switcher, the app's menu, a button for each window, the notification area, and the
 // clock. It also has the shell's keys.
 #include "taskbar.hpp"
+#include "files.hpp"
+#include "programs.hpp"
 
+#include "programs.hpp"
 #include "start.hpp"
 #include "switcher.hpp"
 #include "tray.hpp"
@@ -132,6 +135,22 @@ static void refresh() {
         if (b.window == g_active) b.alert = false;
     const bool away = whole_screen(front ? GetAncestor(front, GA_ROOT) : nullptr);
     if (away == static_cast<bool>(IsWindowVisible(g_window))) ShowWindow(g_window, away ? SW_HIDE : SW_SHOWNOACTIVATE);
+}
+
+// The app has a handle at the edge for the same menu as our button. It shows it only while the button cannot be reached: under a
+// program with the whole screen, or another taskbar. What is told is where the button is, in thousandths of the screen's width.
+static void tell_reach() {
+    static int told = -1;
+    int at = 0;
+    if (IsWindowVisible(g_window)) {
+        RECT r = rect_of({Part::Menu});
+        MapWindowPoints(g_window, nullptr, reinterpret_cast<POINT *>(&r), 2);
+        const POINT middle{(r.left + r.right) / 2, (r.top + r.bottom) / 2};
+        DWORD process = 0;
+        if (HWND there = WindowFromPoint(middle)) GetWindowThreadProcessId(there, &process);
+        if (process == GetCurrentProcessId()) at = std::max(1, static_cast<int>(middle.x * 1000 / std::max(1, GetSystemMetrics(SM_CXSCREEN))));
+    }
+    if (at != told && ui::to_android(L"taskbar", std::to_wstring(at).c_str())) told = at;
 }
 
 HICON icon_of(HWND w) {
@@ -288,8 +307,8 @@ static void place() {
 
 void set_edge(int edge) { g_edge = edge; }
 
-UINT edge_message() {
-    static const UINT message = RegisterWindowMessageW(L"PntEdge");
+UINT look_message() {
+    static const UINT message = RegisterWindowMessageW(L"PntLook");
     return message;
 }
 
@@ -451,11 +470,25 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         changed();
         return 0;
     }
-    if (msg == edge_message()) {
-        g_edge = static_cast<int>(wp);
-        place();
+    if (msg == look_message()) {
+        ui::load_theme();
+        // Start and the other popups are drawn as they open. One that is open closes, as when another window comes to the front.
+        HWND front = GetForegroundWindow();
+        if (GetWindowThreadProcessId(front, nullptr) == GetCurrentThreadId()) SendMessageW(front, WM_ACTIVATE, WA_INACTIVE, 0);
+        if (g_edge != static_cast<int>(wp)) {  // all programs hear of another work area
+            g_edge = static_cast<int>(wp);
+            place();
+        }
         changed();
         return 0;
+    }
+    if (msg == WM_COPYDATA) {
+        const auto *c = reinterpret_cast<const COPYDATASTRUCT *>(lp);
+        if (!c || c->dwData != kStartProgram || !c->lpData) return FALSE;
+        programs::Program p{};
+        p.path.assign(static_cast<const wchar_t *>(c->lpData), c->cbData / sizeof(wchar_t));
+        programs::start(p);  // does not wait for it
+        return TRUE;
     }
     POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
     switch (msg) {
@@ -470,6 +503,8 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_TIMER:
             tray::tidy();
             look_again();
+            tell_reach();
+            files::look_at_drives();
             return 0;
         case WM_DISPLAYCHANGE:
             place();
@@ -490,6 +525,12 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_COPYDATA: {
             const auto &data = *reinterpret_cast<COPYDATASTRUCT *>(lp);
+            if (data.dwData == kStartProgram && data.lpData) {  // from the list in Android; does not wait for it
+                programs::Program chosen{};
+                chosen.path.assign(static_cast<const wchar_t *>(data.lpData), data.cbData / sizeof(wchar_t));
+                programs::start(chosen);
+                return TRUE;
+            }
             return data.dwData == 0 ? app_bar(data) : tray::message(data);
         }
         case WM_LBUTTONDOWN:

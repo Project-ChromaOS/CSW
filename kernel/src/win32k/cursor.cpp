@@ -284,7 +284,9 @@ NTSYS(NtUserGetIconInfo) {
         i32 cx = f.cx ? f.cx : 32, cy = f.cy ? f.cy : 32;
         bool color = f.has_color;
         mask->width = cx;
-        mask->height = color ? cy : 2 * cy;
+        // Inside of user32 the mask is as tall as when the icon was made, with room for both halves: it takes half of that for
+        // the height as it copies an icon.
+        mask->height = color && !c.arg32(5) ? cy : 2 * cy;
         mask->bpp = 1;
         mask->pixels.assign(size_t(cx) * mask->height, 0);
         for (size_t i = 0; i < f.mask.size(); ++i) {
@@ -403,12 +405,27 @@ NTSYS(NtUserShowCursor) {
     return static_cast<u64>(static_cast<i64>(c.arg32(0) ? ++q.cursor_count : --q.cursor_count));
 }
 
-NTSYS(NtUserClipCursor) { return 1; }
-NTSYS(NtUserGetClipCursor) {
-    if (!c.arg(0)) return 0;
-    *gp<Rect>(c.arg(0)) = desktop()->rect();
+// NtUserClipCursor(RECT*), none for the whole screen
+NTSYS(NtUserClipCursor) {
+    Input& in = input_state();
+    in.clip_tid = 0;
+    if (!c.arg(0)) return 1;
+    in.clip = *gp<Rect>(c.arg(0));
+    in.clip_tid = w32(c).tid;
+    i32 x = in.x, y = in.y;
+    keep_in_clip(x, y);
+    set_cursor_pos(x, y);
     return 1;
 }
+NTSYS(NtUserGetClipCursor) {
+    if (!c.arg(0)) return 0;
+    *gp<Rect>(c.arg(0)) = cursor_clip();
+    return 1;
+}
+// NtUserGetRequiredCursorSizes(cursor, ...): the sizes in which a cursor is wanted besides its own, for other displays. There
+// is one display, so none; what the other parameters are is not known, and nothing is written there.
+NTSYS(NtUserGetRequiredCursorSizes) { return 0; }
+
 // Typing hides the pointer until it moves; there is none drawn.
 NTSYS(NtUserHideCursorNoCapture) { return 0; }
 

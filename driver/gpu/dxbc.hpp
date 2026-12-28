@@ -1,6 +1,7 @@
 // Direct3D 10 and 11 shader bytecode (shader models 4 and 5) to SPIR-V.
 #pragma once
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -38,10 +39,12 @@ struct Key {
     bool second_first = false;  // pixel shader: o1 goes where o0 does, for GPUs without dual source blending
     u8 patch = 0;               // hull shader: control points that come in
     u32 pass = 0;               // hull shader: the registers that come in, for one that only passes its control points on
+    std::map<u32, u32> prefix;  // SRV slot -> extra texels before the first element for Vulkan alignment
     std::vector<StreamOut> so;
     u32 so_stride[4] = {};
     u32 so_id = 0;              // which declaration that is
     bool operator==(const Key& o) const {
+        if (prefix != o.prefix) return false;
         if (link_all != o.link_all || dual_source != o.dual_source || second_first != o.second_first || patch != o.patch || pass != o.pass || so_id != o.so_id) return false;
         for (int i = 0; i < 32; ++i) if (in[i] != o.in[i]) return false;
         for (int i = 0; i < 8; ++i) if (out[i] != o.out[i]) return false;

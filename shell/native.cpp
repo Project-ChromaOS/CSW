@@ -1,4 +1,5 @@
 #include "native.hpp"
+#include <psapi.h>
 #include <algorithm>
 #include <string>
 
@@ -45,6 +46,13 @@ static DWORD done() {
     return v;
 }
 
+// Android ends Windows when all apps together have more than 32 processes. The compiler takes two or three, and waits while
+// programs need the room.
+static void wait_for_room() {
+    DWORD ids[128], bytes = 0;
+    while (EnumProcesses(ids, sizeof ids, &bytes) && bytes / sizeof *ids > 14) Sleep(10000);
+}
+
 int run(bool all) {
     const std::wstring net = framework(L"FrameworkArm64"), ngen = net + L"\\ngen.exe";
     if ((!all && done() >= kList) || GetFileAttributesW(ngen.c_str()) == INVALID_FILE_ATTRIBUTES) return 0;
@@ -54,7 +62,11 @@ int run(bool all) {
     const std::wstring x64 = framework(L"Framework64");
     for (const wchar_t *name : {L"\\mscoree.tlb", L"\\mscorlib.tlb"}) CopyFileW((net + name).c_str(), (x64 + name).c_str(), TRUE);
     int failed = 0;
-    for (const wchar_t *name : kLibraries) {
+    DWORD ready = 0, size = sizeof ready;  // a session may end before all are done
+    RegGetValueW(HKEY_LOCAL_MACHINE, kKey, L"NativeImagesReady", RRF_RT_REG_DWORD, nullptr, &ready, &size);
+    for (DWORD i = all ? 0 : ready; i < ARRAYSIZE(kLibraries); ++i) {
+        const wchar_t *name = kLibraries[i];
+        if (!all) wait_for_room();
         const std::wstring full = full_name(name);
         if (full.empty()) continue;
         std::wstring line = L"\"" + ngen + L"\" install \"" + full + L"\" /nodependencies /silent /nologo";
@@ -68,6 +80,8 @@ int run(bool all) {
         failed += code != 0;
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
+        const DWORD next = i + 1;
+        RegSetKeyValueW(HKEY_LOCAL_MACHINE, kKey, L"NativeImagesReady", REG_DWORD, &next, sizeof next);
     }
     // What failed now would fail again.
     RegSetKeyValueW(HKEY_LOCAL_MACHINE, kKey, L"NativeImages", REG_DWORD, &kList, sizeof kList);

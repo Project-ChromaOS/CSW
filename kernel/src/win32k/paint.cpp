@@ -183,19 +183,26 @@ void draw_glass(Painter& p, Window* w) {
 // The strips of the client area with the frame behind, in screen coordinates; and what frame there is
 // beside the client area where that takes the caption's place.
 Rects glass_region(Window* w) {
-    if (!w->glass) return {};
-    Rect cl = w->client();
+    const Rect r = w->rect(), cl = w->client();
+    // The frame beside a client area that takes the caption's place is the compositor's, whatever the program does
+    // about WM_NCPAINT: browsers fill it with black, which is transparent there.
+    auto sides = [&](Rects& out) {
+        for (const Rect& s : {Rect{r.left, r.top, cl.left, r.bottom}, Rect{cl.right, r.top, r.right, r.bottom}, Rect{cl.left, cl.bottom, cl.right, r.bottom}})
+            if (!s.empty()) out.push_back(s);
+    };
+    Rects out;
+    if (!w->glass) {
+        const u32 framed = WS_CAPTION | WS_THICKFRAME;
+        if ((w->style() & framed) == framed && !(w->style() & WS_MINIMIZE) && !w->child() && cl.top == r.top && !cl.empty()) sides(out);
+        return out;
+    }
     const Rect& m = w->glass_margins;
     if (m.left < 0 || m.top < 0 || m.right < 0 || m.bottom < 0) return {cl};
-    Rects out;
     for (const Rect& s : {Rect{cl.left, cl.top, cl.right, cl.top + m.top}, Rect{cl.left, cl.bottom - m.bottom, cl.right, cl.bottom},
                           Rect{cl.left, cl.top + m.top, cl.left + m.left, cl.bottom - m.bottom},
                           Rect{cl.right - m.right, cl.top + m.top, cl.right, cl.bottom - m.bottom}})
         if (Rect k = intersect(s, cl); !k.empty()) out.push_back(k);
-    // What is at the sides then is the compositor's too, whatever the program does about WM_NCPAINT.
-    if (const Rect r = w->rect(); !out.empty() && m.top > 0 && cl.top == r.top)
-        for (const Rect& s : {Rect{r.left, r.top, cl.left, r.bottom}, Rect{cl.right, r.top, r.right, r.bottom}, Rect{cl.left, cl.bottom, cl.right, r.bottom}})
-            if (!s.empty()) out.push_back(s);
+    if (!out.empty() && m.top > 0 && cl.top == r.top) sides(out);
     return out;
 }
 
@@ -406,7 +413,7 @@ static Rects scroll_bits(Window* w, i32 dx, i32 dy, const Rect& area, const Rect
     Window* t = w->top();
     ensure_surface(t);
     i32 ox = t->rect().left, oy = t->rect().top;
-    if (!ok.empty()) {
+    if (!ok.empty() && !t->own_picture) {
         Rect b = intersect(bounds(ok), offset(Rect{0, 0, t->surf_w, t->surf_h}, ox, oy));
         std::vector<u32> copy(size_t(std::max(b.width(), 0)) * std::max(b.height(), 0));
         for (i32 y = b.top; y < b.bottom; ++y)
@@ -474,8 +481,18 @@ NTSYS(NtUserScrollDC) {
     Window* w = d->hwnd ? window(d->hwnd) : nullptr;
     i32 dx = static_cast<i32>(c.arg32(1)), dy = static_cast<i32>(c.arg32(2));
     if (!w || w == desktop()) {
-        Rect a = c.arg(3) ? *gp<Rect>(c.arg(3)) : dc_bounds(*d);
-        blit(*d, a.left + dx, a.top + dy, a.width(), a.height(), d.get(), a.left, a.top, a.width(), a.height(), 0xCC0020);
+        // A picture in memory. Who scrolls it asks what to draw anew too: the console draws all it shows there first.
+        Rect all = offset(dc_bounds(*d), -d->org_x, -d->org_y);
+        Rect clip = c.arg(4) ? intersect(*gp<Rect>(c.arg(4)), all) : all;
+        Rect area = c.arg(3) ? *gp<Rect>(c.arg(3)) : all;
+        Rect to = intersect(offset(area, dx, dy), clip), ok = intersect(to, offset(all, dx, dy));
+        if (!ok.empty())
+            blit(*d, ok.left, ok.top, ok.width(), ok.height(), d.get(), ok.left - dx, ok.top - dy, ok.width(), ok.height(), 0xCC0020);
+        Rects fresh;
+        add(fresh, intersect(area, clip));
+        add(fresh, to);
+        subtract(fresh, ok);
+        give_update(c.arg(5), c.arg(6), fresh, 0, 0);
         return 1;
     }
     Rect cl = w->client();

@@ -185,7 +185,7 @@ NTSYS(NtConnectPort) {
     if (o->type != ObjType::Port) return st::OBJECT_TYPE_MISMATCH;
     if (static_cast<PortObject*>(o.get())->dwm) {
         if (u64 mml = c.arg(5)) *gp<u32>(mml) = 0x1000;
-        *gp<u64>(c.arg(0)) = handles().insert(o, 0x1F0001);
+        put_word(c.arg(0), handles().insert(o, 0x1F0001));
         return st::SUCCESS;
     }
 
@@ -220,7 +220,7 @@ NTSYS(NtConnectPort) {
         }
         if (len >= 0x30) *gp<u64>(info + 0x28) = kCsrProcessId;
     }
-    *gp<u64>(c.arg(0)) = handles().insert(o, 0x1F0001);
+    put_word(c.arg(0), handles().insert(o, 0x1F0001));
     return st::SUCCESS;
 }
 

@@ -107,8 +107,9 @@ std::shared_ptr<Dc> dc_get(u64 hdc) {
             const Rect& r = d->whole ? w->rect() : w->client();
             d->base_x = r.left - d->top_x;
             d->base_y = r.top - d->top_y;
-            base = intersect_with(shifted(visible_region(w, d->whole, d->clip_children, d->clip_siblings), -d->top_x, -d->top_y),
-                                  Rect{0, 0, t->surf_w, t->surf_h});
+            if (!t->own_picture)
+                base = intersect_with(shifted(visible_region(w, d->whole, d->clip_children, d->clip_siblings), -d->top_x, -d->top_y),
+                                      Rect{0, 0, t->surf_w, t->surf_h});
         }
     } else if (d->surface) {
         base.push_back(Rect{0, 0, d->surface->width, d->surface->height});

@@ -1,8 +1,8 @@
 # 适用于 ChromaOS 的 Windows 子系统 (ChromaOS Subsystem for Windows / CSW)
 
-**在 ChromaOS ARM64 Linux 桌面系统上免虚拟机原生运行未修改的 Windows 11 ARM64 与 x64 程序，深度集成 ChromaVK (Vulkan 1.4) 硬件加速、PipeWire 音频、Qt6 Wayland 无缝窗口与实时硬件遥测。**
+**在 ChromaOS ARM64 Linux 桌面系统上免虚拟机原生运行未修改的 Windows 11 ARM64、x64 与 32 位 x86 程序，深度集成 ChromaVK (Vulkan 1.4) 硬件加速、PipeWire 音频、Qt6 Wayland 无缝窗口与实时硬件遥测。**
 
-> **开源声明**：本项目基于 [everettjf/PocketNT](https://github.com/everettjf/PocketNT)（GPL-3.0）移植并面向 ChromaOS 原生 Linux ARM64 桌面环境（Fedora 45 / KDE Plasma 6 Wayland / Adreno 830）进行大量内核与桌面子系统扩展，遵循 **GNU General Public License v3.0 (GPL-3.0)** 协议发布。本仓库**不包含任何微软 Windows 二进制文件、DLL 或安装镜像**。
+> **开源声明**：本项目基于 [everettjf/PocketNT](https://github.com/everettjf/PocketNT)（已同步至 **v0.2.5**，GPL-3.0）移植并面向 ChromaOS 原生 Linux ARM64 桌面环境（Fedora 45 / KDE Plasma 6 Wayland / Adreno 830）进行系统级扩展，遵循 **GNU General Public License v3.0 (GPL-3.0)** 协议发布。本仓库**不包含任何微软 Windows 二进制文件、DLL 或安装镜像**。
 
 ---
 
@@ -18,9 +18,10 @@
 
 ## 核心特性
 
-- **原生 Linux ARM64 用户态 NT 内核（`csw-kernel`）**
+- **原生 Linux ARM64 用户态 NT 内核（`csw-kernel`，同步上游 v0.2.5）**
   - 采用静态 PIE（`aarch64-linux-musl`）构建并高地址映射（`~0xaaaa...`），完全避开 Windows 128 TB 用户态虚拟地址空间，无需虚拟机或 KVM。
-  - 基于 `seccomp` 拦截 Windows `svc` 系统调用，直接加载官方 Windows 11 ARM64 系统 DLL；x64 程序直接调用 Windows 内置 **Prism** 转译器运行。
+  - 基于 `seccomp` 拦截 Windows `svc` 系统调用，直接加载官方 Windows 11 ARM64 系统 DLL；**支持 ARM64 原生、x64（Prism）及 32 位 x86（WOW64）程序与 32 位安装器**。
+  - 完整支持 `.iso`/UDF 光盘镜像挂载（`E:`）、Unity/游戏 Waitable SwapChain 帧同步、鼠标 Raw Input 与 `ClipCursor`、Java（OpenJDK 25 / HMCL）、WebView2 以及任务管理器 CPU/GPU 全量遥测。
 - **ChromaVK / Vulkan 1.4 硬件加速（`csw-gpu` + `pntd3d.dll`）**
   - 原生实现 **Direct3D 10 / 10.1 / 11 / 11.1**（Feature Level `10_0` / `10_1` / `11_0`、SM4/SM5、曲面细分、计算着色器、BPTC、MSAA）、**Direct2D / DirectWrite / DirectComposition / DXGI / DXCore** 硬件加速。
   - 完整实现 **WDDM 2.4 DXGK 遥测**（`NtDxgkIsFeatureEnabled`、`NtGdiDdDDIQueryStatistics`、`KMTQAITYPE_GETNODEMETADATA`、`KMTQAITYPE_NODEPERFDATA`、`KMTQAITYPE_ADAPTERPERFDATA`）与 5 组 **GPU PCW 性能计数器**，任务管理器原生显示 `GPU 0`（如 `Qualcomm(R) Adreno(TM) 830 GPU`）、4 引擎图表、专用/共享显存及 Adreno 实时温度。
@@ -37,10 +38,11 @@
 
 | 图形 API | 运行方式 | 说明 |
 |---|---|---|
-| **Direct3D 11 / 11.1** | ✅ 硬件加速（Vulkan） | `pntd3d.dll` + DXBC→SPIR-V + `csw-gpu`（FL `10_0` / `10_1` / `11_0`，SM4/SM5） |
+| **Direct3D 11 / 11.1** | ✅ 硬件加速（Vulkan） | `pntd3d*.dll`（ARM64 / x64 / x86）+ DXBC→SPIR-V + `csw-gpu`（FL `10_0` / `10_1` / `11_0`，SM4/SM5，含 Adreno 专项修复） |
 | **Direct3D 10 / 10.1** | ✅ 硬件加速（Vulkan） | 复用 D3D11 Vulkan 渲染管线 |
-| **Direct2D / DirectWrite / DWM / DirectComposition** | ✅ 硬件加速（Vulkan） | Windows 11 桌面、现代应用与浏览器 UI 加速 |
-| **DXGI / DXCore** | ✅ 完整支持 | 硬件适配器枚举、显存预算、任务管理器 `GPU 0` 实时遥测 |
+| **Direct2D / DirectWrite / DWM / DirectComposition** | ✅ 硬件加速（Vulkan） | Windows 11 桌面、现代应用、Edge 与 WebView2 加速 |
+| **DXGI / DXCore** | ✅ 完整支持 | 硬件适配器枚举、Waitable SwapChain、显存预算、任务管理器 `GPU 0` 实时遥测 |
+| **Vulkan ICD（实验性）** | 🧪 框架就绪 | `csw-vk` 宿主守护进程 + `pntvk*.dll` 客户端 ICD（已通过 Adreno 830 三角形自检） |
 | **Direct3D 12** | ⚠️ 软件渲染（WARP） | 通过 `d3d10warp.dll` 兼容回退 |
 | **Direct3D 9** | ⚠️ 软件渲染（WARP） | 通过 `d3d10warp.dll` 兼容回退 |
 | **OpenGL（`opengl32.dll`）** | ⚠️ 仅系统内置 1.1 软渲染 | 暂无硬件 ICD（应用可借助 ANGLE/D3D11 后端） |
@@ -97,7 +99,7 @@ csw run cmd.exe
 
 ## 已知限制与安全提示
 
-- 仅支持 **64 位程序**（ARM64 原生及通过 Prism 运行的 x64 程序），不支持 32 位（x86）程序及 32 位安装器。
+- 支持 **ARM64 原生、x64（Prism）及 32 位 x86（WOW64）** 程序；首次升级老镜像可通过 `csw-setup add <win11.esd> <idx> <rootfs> x86` 无损补装 `SysWOW64`（约 1.1 GB）。
 - 暂不支持微软商店 UWP/MSIX 打包应用（如新版开始菜单/设置）、打印、Windows 防火墙与任务计划程序。
 - **安全边界**：Windows 程序以当前 Linux 用户权限运行；子系统内部不强制实施 Windows ACL、受限令牌或应用容器沙箱，请勿运行不可信程序。详见 [SECURITY.md](SECURITY.md)。
 

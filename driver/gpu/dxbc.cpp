@@ -1414,6 +1414,11 @@ private:
         if (it == set.end()) fail("a resource that was not declared");
         return it->second;
     }
+    u32 prefix_of(const Operand& o, const Resource& r) {
+        if (r.kind != Kind::TypedBuffer) return 0;
+        auto it = key_.prefix.find(o.idx[0].imm);
+        return it == key_.prefix.end() ? 0 : it->second;
+    }
     u32 image(const Resource& r) { return m_.op(OpLoad, r.image, {r.var}); }
 
     bool texture(u32 op, u32 token, const int* off) {
@@ -1487,13 +1492,16 @@ private:
                 for (int i = 0; i < n; ++i) p.push_back(m_.ci(i < s ? off[i] : 0));
                 xy = m_.op(OpIAdd, m_.sint(n), {xy, n == 1 ? p[0] : m_.constant(m_.sint(n), p)});
             }
-            a.push_back(xy);
+            // Fetch from the aligned view, but check the original index against the D3D view.
+            u32 prefix = prefix_of(res, r);
+            a.push_back(prefix ? m_.op(OpIAdd, m_.sint(), {xy, m_.ci(prefix)}) : xy);
             if (op == LD_MS) a.push_back(64), a.push_back(scalar(operand(), I));
             else if (r.dim != Buffer) a.push_back(2), a.push_back(src(at, 8, I));
             u32 v = m_.op(OpImageFetch, type(r.t, 4), a);
-            if (r.dim == Buffer && g_check_buffers) {
+            if (r.dim == Buffer && (g_check_buffers || prefix)) {
                 m_.cap(50);  // ImageQuery
                 u32 end = m_.op(OpBitcast, m_.uint(), {m_.op(OpImageQuerySize, m_.sint(), {a[0]})});
+                if (prefix) end = m_.op(OpISub, m_.uint(), {end, m_.cu(prefix)});
                 u32 in = m_.op(OpULessThan, m_.bool_(), {m_.op(OpBitcast, m_.uint(), {xy}), end});
                 v = m_.op(OpSelect, type(r.t, 4), {m_.op(OpCompositeConstruct, m_.bool_(4), {in, in, in, in}), v, m_.null(type(r.t, 4))});
             }
@@ -1546,6 +1554,7 @@ private:
             if (r.kind == Kind::TypedBuffer || r.kind == Kind::ImageBuffer) {
                 m_.cap(50);
                 v = m_.op(OpBitcast, m_.uint(), {m_.op(OpImageQuerySize, m_.sint(), {image(r)})});
+                if (u32 prefix = prefix_of(res, r)) v = m_.op(OpISub, m_.uint(), {v, m_.cu(prefix)});
             } else {
                 v = m_.op(OpArrayLength, m_.uint(), {r.var, 0});
                 v = r.stride ? m_.op(OpUDiv, m_.uint(), {v, m_.cu(r.stride / 4)}) : m_.op(OpIMul, m_.uint(), {v, m_.cu(4)});

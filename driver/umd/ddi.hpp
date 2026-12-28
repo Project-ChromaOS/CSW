@@ -51,11 +51,11 @@ enum VideoFn {
 };
 
 struct AdapterFuncs {  // D3D10_2DDI_ADAPTERFUNCS
-    SIZE_T (*CalcPrivateDeviceSize)(Handle adapter, const UINT* versions);
-    HRESULT (*CreateDevice)(Handle adapter, struct CreateDeviceArgs*);
-    HRESULT (*CloseAdapter)(Handle adapter);
-    HRESULT (*GetSupportedVersions)(Handle adapter, UINT32* count, UINT64* versions);
-    HRESULT (*GetCaps)(Handle adapter, const struct CapsArgs*);
+    SIZE_T (WINAPI* CalcPrivateDeviceSize)(Handle adapter, const UINT* versions);
+    HRESULT (WINAPI* CreateDevice)(Handle adapter, struct CreateDeviceArgs*);
+    HRESULT (WINAPI* CloseAdapter)(Handle adapter);
+    HRESULT (WINAPI* GetSupportedVersions)(Handle adapter, UINT32* count, UINT64* versions);
+    HRESULT (WINAPI* GetCaps)(Handle adapter, const struct CapsArgs*);
 };
 struct OpenAdapterArgs {  // D3D10DDIARG_OPENADAPTER
     Handle runtime, adapter;

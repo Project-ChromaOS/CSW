@@ -13,6 +13,16 @@ add_executable(csw-gpu ${CSW_GPU_SOURCES})
 target_compile_options(csw-gpu PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
 target_link_libraries(csw-gpu PRIVATE vulkan pthread)
 
+# 1b. Native Vulkan ICD daemon (for Windows Vulkan programs)
+add_library(pntvk_bridge STATIC
+  ../driver/vulkan/server_dispatch.cpp
+  ../driver/vulkan/daemon_loop.cpp
+  ../driver/vulkan/icd_client.cpp)
+target_compile_options(pntvk_bridge PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter -fno-rtti)
+add_executable(csw-vk ../driver/vulkan/main.cpp ../driver/vulkan/triangle.cpp)
+target_compile_options(csw-vk PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -fno-rtti)
+target_link_libraries(csw-vk PRIVATE pntvk_bridge vulkan pthread)
+
 # 2. Native PipeWire/PulseAudio sound daemon (zero extra -devel deps via dlopen)
 add_executable(csw-sound ../driver/sound/main.cpp)
 target_compile_options(csw-sound PRIVATE -O2 -Wall -Wextra)

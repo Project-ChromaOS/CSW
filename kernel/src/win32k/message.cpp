@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cstring>
 
+#include "narrow.hpp"
 #include "../boot.hpp"
 #include "../log.hpp"
 #include "../nls.hpp"
@@ -15,7 +16,7 @@ namespace {
 
 constexpr u32 WM_QUIT = 0x12, WM_PAINT = 0x0F, WM_TIMER = 0x113, WM_SYSTIMER = 0x118;
 constexpr u32 QS_INPUT = 0x7, QS_POSTMESSAGE = 0x8, QS_TIMER = 0x10, QS_PAINT = 0x20, QS_SENDMESSAGE = 0x40,
-              QS_ALLPOSTMESSAGE = 0x100;
+              QS_ALLPOSTMESSAGE = 0x100, QS_RAWINPUT = 0x400;
 
 // CLIENTTHREADINFO, which user32 reads for GetFocus, GetActiveWindow, GetInputState.
 namespace cti {
@@ -74,7 +75,7 @@ u32 self(Call& c) { return static_cast<u32>(c.th->tid); }
 u32 queue_bits(Queue& q) {
     u32 b = 0;
     if (!q.posted.empty() || q.quit) b |= QS_POSTMESSAGE | QS_ALLPOSTMESSAGE;
-    if (!q.input.empty()) b |= QS_INPUT;
+    if (!q.input.empty()) b |= QS_INPUT | QS_RAWINPUT;
     if (!q.sent.empty()) b |= QS_SENDMESSAGE;
     if (q.paint_pending) b |= QS_PAINT;
     u64 t = now_ms();
@@ -190,6 +191,27 @@ static void sync_cti(Call& c, Queue& q) {
     *gp<u32>(q.cti + cti::fsWakeBits) = queue_bits(q) | (q.timers.empty() ? 0 : QS_TIMER);
 }
 
+// The table of the 32-bit ntdll, which has as wide entries: where DefWindowProc is the second, the fifth and the sixth.
+static u64 table32(const char* def) {
+    const u32 proc = static_cast<u32>(pe_export(g_ntdll32, def));
+    const u64 end = g_ntdll32 + 0x4000;
+    for (u64 at = g_ntdll32 + 0x1000; proc && at < end; at += 8)
+        if (*gp<u64>(at) == proc && *gp<u64>(at + 0x18) == proc && *gp<u64>(at + 0x20) == proc) return at - 8;
+    logf("[win32k] %s is in no table", def);
+    return 0;
+}
+
+void find_narrow_procedures() {
+    g_pfn_a = table32("NtdllDefWindowProc_A"), g_pfn_w = table32("NtdllDefWindowProc_W");
+    if (!g_pfn_a || !g_pfn_w) return;
+    // The same addresses: the 32-bit ntdll.dll is at the same place in every process, and nobody else reads these.
+    const u64 psi = server_info();
+    std::memcpy(gp<void>(psi + srv::apfnClientA), gp<void>(g_pfn_a), 24 * 8);
+    std::memcpy(gp<void>(psi + srv::apfnClientW), gp<void>(g_pfn_w), 24 * 8);
+    std::memcpy(gp<void>(psi + srv::apfnClientWorker), gp<void>(g_pfn_w + 24 * 8), 11 * 8);
+    std::memcpy(gp<void>(psi + srv::apfnClientNtdll), gp<void>(g_pfn_w + 24 * 8), 18 * 8);
+}
+
 u64 client_pfn(Call& c, int index, bool ansi) {
     if (!g_pfn_w) {
         u64 ntdll = g_ntdll.base;
@@ -257,6 +279,7 @@ static u64 call_window(Call& c, Window* w, u32 msg, u64 wp, u64 lp) {
 
 u64 call_client_proc(Call& c, Window* w, u64 proc, bool ansi, u32 msg, u64 wp, u64 lp) {
     u64 pfn = client_pfn(c, PFN_DispatchMessage, ansi);
+    const Narrow narrow(msg, wp, lp);
     struct {
         u64 pwnd;
         u32 msg, pad;
@@ -729,6 +752,12 @@ bool take_input(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg& m
                 u8 vk = static_cast<u8>(m.wParam);
                 if ((vk == 0x11 || vk == 0x12) && (m.lParam & (1 << 24))) vk = vk == 0x11 ? 0xA3 : 0xA5;
                 set_key(q.keys, vk, !(m.message & 1));
+            }
+            // A tap is let go before anyone looks: with the press the button is down all the same, or DirectUI drops the click.
+            if (mouse) {
+                const u32 which = m.message - (m.message >= 0x200 ? 0x200 : 0xA0);  // 1 down, 2 up, 3 twice, then the same for the others
+                static constexpr u8 kVk[] = {1, 2, 4};  // VK_LBUTTON, VK_RBUTTON, VK_MBUTTON
+                if (which >= 1 && which <= 9) set_key(q.keys, kVk[(which - 1) / 3], which % 3 != 2);
             }
             // Nothing more to come: the thread's view of the keyboard is the current one.
             if (q.input.empty()) std::memcpy(q.keys, input_state().keys, sizeof q.keys);
@@ -1215,6 +1244,7 @@ void activate(Call* c, Window* w, bool mouse) {
         if (call_hooks(*c, WH_CBT, HCBT_ACTIVATE, h, reinterpret_cast<u64>(&a)) || w->dead) return;
     }
     in.foreground = q.tid;
+    if (before != q.tid) in.clip_tid = 0;  // its program may set it anew when it hears of this
     publish_foreground();
     window_event(EVENT_FOREGROUND, w->hwnd);
     shell_event(kShellActivated, w);

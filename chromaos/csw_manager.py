@@ -705,11 +705,18 @@ class SetupWorker(QThread):
             guest_dir = CSW_LIB / "guest"
             sys32 = self.root_dir / "Windows" / "System32"
             if guest_dir.is_dir() and sys32.is_dir():
-                for name in ("pntd3d.dll", "pntd3d64.dll", "pntaudio.dll", "pntaudio64.dll", "pntshell.exe"):
+                for name in ("pntd3d.dll", "pntd3d64.dll", "pntaudio.dll", "pntaudio64.dll", "pntvk.dll", "pntvk64.dll", "pntshell.exe"):
                     src = guest_dir / name
                     if src.exists():
                         shutil.copy2(src, sys32 / name)
                         self.log_line.emit(f"[注入] 已部署 ChromaOS 组件: {name}")
+            syswow = self.root_dir / "Windows" / "SysWOW64"
+            if guest_dir.is_dir() and syswow.is_dir():
+                for src_name, dst_name in (("pntd3d32.dll", "pntd3d.dll"), ("pntaudio32.dll", "pntaudio.dll"), ("pntvk32.dll", "pntvk.dll")):
+                    src = guest_dir / src_name
+                    if src.exists():
+                        shutil.copy2(src, syswow / dst_name)
+                        self.log_line.emit(f"[注入] 已部署 32 位 WOW64 组件: {dst_name}")
 
             self.progress.emit(100, "Windows 11 ARM64 子系统安装完成！")
             self.finished_ok.emit(True, "Windows 11 ARM64 子系统安装完成！现在可以立即启动桌面。")
@@ -1113,7 +1120,7 @@ class CswManagerWindow(QMainWindow):
         srow.addWidget(self.sb_status, 1)
         pl.addLayout(srow)
 
-        self.sb_detail = QLabel("ARM64 + Prism x64")
+        self.sb_detail = QLabel("ARM64 · x64 · x86 (WOW64)")
         self.sb_detail.setStyleSheet("font-size: 11px; color: #7B90B0;")
         pl.addWidget(self.sb_detail)
 
@@ -1599,7 +1606,7 @@ class CswManagerWindow(QMainWindow):
         mem_pct = int((used_gb / total_gb) * 100) if total_gb > 0 else 0
         self.mc_mem.set_data(
             f"{used_gb:.1f} / {total_gb:.1f} GB",
-            f"页大小 {ps // 1024} KB · ARM64 + Prism x64",
+            f"页大小 {ps // 1024} KB · ARM64 / x64 / x86",
             "ok" if ps == 4096 else "warn",
             mem_pct,
         )

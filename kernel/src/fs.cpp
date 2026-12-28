@@ -31,9 +31,9 @@ std::u16string Volume::name() const {
 
 const std::vector<Volume>& volumes() { return g_volumes; }
 
-bool add_drive(const std::string& spec) {
+bool add_drive(const std::string& spec, bool optical) {
     if (spec.size() < 3 || spec[1] != '=' || spec[0] < 'D' || spec[0] > 'Y' || g_volumes.size() > 6) return false;
-    Volume v{static_cast<char16_t>(spec[0]), static_cast<u32>(g_volumes.size() + 2), spec.substr(2), u"", true, true};
+    Volume v{static_cast<char16_t>(spec[0]), static_cast<u32>(g_volumes.size() + 2), spec.substr(2), u"", true, true, optical};
     if (const size_t at = v.host.find('='); at != std::string::npos) {
         v.label = widen(v.host.substr(at + 1));
         v.host.resize(at);
@@ -41,7 +41,7 @@ bool add_drive(const std::string& spec) {
     while (v.host.size() > 1 && v.host.back() == '/') v.host.pop_back();
     for (Volume& o : g_volumes) {
         if (o.letter == v.letter) return false;
-        if (o.letter == u'Z') o.listed = false;
+        if (o.letter == u'Z' && !optical) o.listed = false;
     }
     g_volumes.insert(g_volumes.end() - 1, v);  // Z: has everything, and comes last
     return true;
@@ -261,6 +261,9 @@ NTSTATUS resolve_nt_path(const std::u16string& nt_in, ResolvedPath& out) {
     } else if (starts_with_i(p, u"\\SystemRoot")) {
         drive = u'C';
         drive_rel = u"\\Windows" + p.substr(11);
+    } else if (starts_with_i(p, u"\\OSDataRoot")) {  // the drive with what Windows itself keeps
+        drive = u'C';
+        drive_rel = p.size() == 11 ? u"\\" : p.substr(11);
     } else if (starts_with_i(p, u"\\Device\\HarddiskVolume")) {
         size_t s = p.find(u'\\', 8);
         drive = u'C';
@@ -325,6 +328,10 @@ NTSTATUS resolve_nt_path(const std::u16string& nt_in, ResolvedPath& out) {
     // Windows' own library for audio devices needs its audio service, and that a sound card's driver:
     // who loads it gets ours (driver/audio).
     // An x64 program gets the x64 ones of our libraries.
+    if (drive == u'C' && comps.size() == 3 && ieq(comps[1], u"SysWOW64") && ieq(comps[2], u"MMDevAPI.dll")) {
+        const std::string ours = cur.substr(0, cur.rfind('/') + 1) + "pntaudio.dll";
+        if (stat(ours.c_str(), &sb) == 0) cur = ours;
+    }
     if (drive == u'C' && comps.size() == 3 && ieq(comps[1], u"System32")) {
         const bool audio = ieq(comps[2], u"MMDevAPI.dll") || (g_ec && ieq(comps[2], u"pntaudio.dll"));
         if (audio || (g_ec && ieq(comps[2], u"pntd3d.dll"))) {

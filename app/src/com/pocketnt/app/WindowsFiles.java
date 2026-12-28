@@ -73,6 +73,8 @@ public final class WindowsFiles extends ContentProvider {
         String path = uri.getPath();
         Context ctx = getContext();
         if (path == null || ctx == null || path.length() < 4) throw new FileNotFoundException(String.valueOf(uri));
+        if (path.matches("/clip/clip-?[0-9]+\\.png")) return new File(ctx.getCacheDir(), path.substring(6));
+        if (path.equals("/update/" + Updates.FILE)) return new File(ctx.getCacheDir(), Updates.FILE);
         File base = path.startsWith("/c/") ? root(ctx) : path.startsWith("/d/") ? storage() : null;
         if (base == null) throw new FileNotFoundException(path);
         try {
@@ -98,6 +100,8 @@ public final class WindowsFiles extends ContentProvider {
 
     @Override
     public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
+        if (uri.getPath() != null && !uri.getPath().matches("/[cd]/.*") && !"r".equals(mode))
+            throw new FileNotFoundException("Read only");
         return ParcelFileDescriptor.open(file(uri), ParcelFileDescriptor.parseMode(mode));
     }
 

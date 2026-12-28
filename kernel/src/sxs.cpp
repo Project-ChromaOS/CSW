@@ -69,8 +69,9 @@ std::string manifest_of(u64 base) {
         return v;
     };
     const u8* nt = image + rd(image + 0x3C);
-    u32 rva = rd(nt + 0x18 + 0x70 + 2 * 8);
-    if (nt[0x18] != 0x0B || nt[0x19] != 2 || !rva) return {};  // PE32+ only
+    const bool wide = nt[0x19] == 2;  // PE32+, whose directories come later
+    u32 rva = rd(nt + 0x18 + (wide ? 0x70 : 0x60) + 2 * 8);
+    if (nt[0x18] != 0x0B || !rva) return {};
     const u8* root = image + rva;
     // A directory: 16 bytes, of which two counts at 12, then {id, offset}.
     auto find = [&](const u8* dir, u32 id) -> u32 {
@@ -137,8 +138,8 @@ std::vector<Private> private_dlls(const std::u16string& program, u64 base) {
     return out;
 }
 
-// What the program's manifest says of DPI, by namespace and name. With a DPI above 96 a program that says nothing
-// is said to be aware of it (see NtUserGetProcessDpiAwarenessContext).
+// What the program's manifest says of DPI, by namespace and name. For a program that says nothing see
+// win32k::thread_dpi_context.
 struct Setting {
     std::u16string space, name, value;
 };
@@ -161,8 +162,6 @@ std::vector<Setting> settings(u64 base) {
     const std::string aware = text("dpiAware"), awareness = text("dpiAwareness");
     if (!aware.empty()) out.push_back({u"http://schemas.microsoft.com/SMI/2005/WindowsSettings", u"dpiAware", widen(aware)});
     if (!awareness.empty()) out.push_back({u"http://schemas.microsoft.com/SMI/2016/WindowsSettings", u"dpiAwareness", widen(awareness)});
-    if (out.empty() && g_config.dpi != 96)
-        out.push_back({u"http://schemas.microsoft.com/SMI/2005/WindowsSettings", u"dpiAware", u"true"});
     std::sort(out.begin(), out.end(), [](auto& a, auto& b) { return hash_x65599(a.name) < hash_x65599(b.name); });
     return out;
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks what needs no build: nothing of Windows is in the repository, and the app's translations are complete."""
+"""Checks what needs no build: nothing of Windows is in the repository, and the app's translations fit its texts."""
 import pathlib
 import re
 import subprocess
@@ -30,16 +30,36 @@ def strings(folder):
     found = {}
     for f in sorted((ROOT / "app/res" / folder).glob("strings*.xml")):
         for e in ET.parse(f).getroot():
+            text = "".join(e.itertext())
+            if re.search(r"(?<!\\)['\"]", text):
+                bad.append(f"app/res/{folder}: {e.get('name')} has a quote without a backslash")
             if e.get("translatable") != "false":
-                found[e.get("name")] = sorted(set(re.findall(r"%\d+\$[a-z]|%[a-z]", "".join(e.itertext()))))
+                found[e.get("name")] = sorted(re.findall(r"%\d+\$[a-z]|%%|%[a-z]", text))
     return found
 
 
-english, chinese = strings("values"), strings("values-b+zh+Hans")
-bad += [f"app/res: {n} has no Chinese text" for n in sorted(english.keys() - chinese.keys())]
-bad += [f"app/res: {n} is in Chinese only" for n in sorted(chinese.keys() - english.keys())]
-bad += [f"app/res: {n} has {chinese[n]} in Chinese, {english[n]} in English"
-        for n in sorted(english.keys() & chinese.keys()) if english[n] != chinese[n]]
+def shell_texts(path):
+    return {n: re.findall("%.", t) for n, t in re.findall(r'^TEXT_\((\w+), u"([^"\\]*)"\)$', path.read_text(), re.M)}
+
+
+def compare(where, texts, english, whole=True):
+    if whole:
+        bad.extend(f"{where}: {n} is missing" for n in english if n not in texts)
+    bad.extend(f"{where}: {n} is not in the English texts" for n in texts if n not in english)
+    bad.extend(f"{where}: {n} has {texts[n]}, the English text {english[n]}" for n in english if n in texts and english[n] != texts[n])
+
+
+english = strings("values")
+languages = [d.name for d in sorted((ROOT / "app/res").glob("values-*")) if (d / "strings.xml").exists()]
+for d in languages:
+    # Android shows the English text where a language has none, so a new text need not wait for all of them.
+    compare(f"app/res/{d}", strings(d), english, whole=d == "values-b+zh+Hans")
+offered = len(re.findall("<locale ", (ROOT / "app/res/xml/locales_config.xml").read_text()))
+if offered != len(languages) + 1:
+    bad.append(f"locales_config.xml has {offered} languages, app/res {len(languages) + 1}")
+menu = shell_texts(ROOT / "shell/texts/en.inc")
+for f in sorted((ROOT / "shell/texts").glob("*.inc")):
+    compare(f"shell/texts/{f.name}", shell_texts(f), menu)
 print("\n".join(bad))
-print(f"[tree] {len(english)} texts, {len(bad)} problems")
+print(f"[tree] {len(english)} texts in {len(languages) + 1} languages, {len(bad)} problems")
 sys.exit(bool(bad))

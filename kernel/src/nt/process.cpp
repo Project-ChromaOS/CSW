@@ -13,6 +13,7 @@
 #include "../spawn.hpp"
 #include "../syscall.hpp"
 #include "../vm.hpp"
+#include "disc.hpp"
 
 namespace pn {
 
@@ -136,13 +137,18 @@ static NTSTATUS query_remote_process(Process& p, u32 cls, u64 buf, u32 len, u32*
             std::u16string dos = p.image_path.rfind(u"\\??\\", 0) == 0 ? p.image_path.substr(4) : p.image_path;
             return put_ustring_info(buf, len, ret, dos);
         }
+        case 0x2F:  // ProcessGroupInformation: the processor groups it runs in, u16 each. There is only group 0.
+            if (ret) *ret = 2;
+            if (len < 2) return st::BUFFER_TOO_SMALL;
+            *gp<u16>(buf) = 0;
+            return st::SUCCESS;
         case 0x25: return put_fixed(buf, len, ret, p.image);  // ProcessImageInformation
         case 0x3C: return put_ustring_info(buf, len, ret, p.command_line);  // ProcessCommandLineInformation
-        case 0x1A: return put_fixed<u64>(buf, len, ret, 0);   // ProcessWow64Information
+        case 0x1A: return put_fixed<u64>(buf, len, ret, runs_x86(p.image) && p.peb ? p.peb + kWowPeb : 0);  // ProcessWow64Information
         case 0x12: return put_fixed<u16>(buf, len, ret, u16(priority_class(p.host_pid) << 8));
         case 0x18: return put_fixed<u32>(buf, len, ret, p.session);  // ProcessSessionInformation
         case 0x14: return put_fixed<u32>(buf, len, ret, 32);
-        case 0x3D: return put_fixed<u8>(buf, len, ret, 0);
+        case 0x3D: return put_fixed<u8>(buf, len, ret, p.cell ? p.cell->protection : 0);
         case 0x34: {
             if (len < 8) return st::INFO_LENGTH_MISMATCH;
             *gp<u32>(buf + 4) = 0;
@@ -189,9 +195,9 @@ NTSYS(NtQueryInformationProcess) {
                 u8 DriveType[32];
             } dm{};
             for (auto& v : volumes()) {
-                if (!v.listed) continue;
+                if (!present(v)) continue;
                 dm.DriveMap |= 1u << (v.letter - u'A');
-                dm.DriveType[v.letter - u'A'] = v.removable ? 2 : 3;  // DRIVE_REMOVABLE, DRIVE_FIXED
+                dm.DriveType[v.letter - u'A'] = v.optical ? 5 : v.removable ? 2 : 3;  // DRIVE_CDROM, DRIVE_REMOVABLE, DRIVE_FIXED
             }
             return put_fixed(buf, len, ret, dm);
         }
@@ -227,7 +233,7 @@ NTSYS(NtQueryInformationProcess) {
         case 0x15: return put_fixed<u64>(buf, len, ret, affinity_mask());  // ProcessAffinityMask
         case 0x16: return put_fixed<u32>(buf, len, ret, 0);                // ProcessPriorityBoost (enabled)
         case 0x18: return put_fixed<u32>(buf, len, ret, 1);         // ProcessSessionInformation
-        case 0x1A: return put_fixed<u64>(buf, len, ret, 0);         // ProcessWow64Information
+        case 0x1A: return put_fixed<u64>(buf, len, ret, g_wow ? p.peb + kWowPeb : 0);  // ProcessWow64Information
         case 0x1B: return put_ustring_info(buf, len, ret, device_path(p.image_path));  // ProcessImageFileName
         case 0x1D: return put_fixed<u32>(buf, len, ret, 0);         // ProcessBreakOnTermination
         case 0x1E: return st::PORT_NOT_SET;                         // ProcessDebugObjectHandle
@@ -251,7 +257,7 @@ NTSYS(NtQueryInformationProcess) {
             if (ret) *ret = 8;
             return st::SUCCESS;
         }
-        case 0x3D: return put_fixed<u8>(buf, len, ret, 0);          // ProcessProtectionInformation
+        case 0x3D: return put_fixed<u8>(buf, len, ret, p.protection);  // ProcessProtectionInformation
         case 0x3C: {  // ProcessCommandLineInformation
             u64 pp = *gp<u64>(p.peb + 0x20);
             return put_ustring_info(buf, len, ret, read_ustr(pp + 0x70));
@@ -259,10 +265,16 @@ NTSYS(NtQueryInformationProcess) {
         case 0x12: {  // ProcessPriorityClass {Foreground u8, PriorityClass u8}
             return put_fixed<u16>(buf, len, ret, u16(priority_class(getpid()) << 8));
         }
+        case 0x2F:  // ProcessGroupInformation: the processor groups it runs in, u16 each. There is only group 0.
+            if (ret) *ret = 2;
+            if (len < 2) return st::BUFFER_TOO_SMALL;
+            *gp<u16>(buf) = 0;
+            return st::SUCCESS;
         case 0x31: return put_fixed<u64>(buf, len, ret, 0);         // ProcessConsoleHostProcess
         case 0x2D: return put_fixed<u32>(buf, len, ret, 0);         // ProcessCookie-like flags (ProcessTlsInformation etc.)
         case 0x58: return put_fixed<u32>(buf, len, ret, 0);         // ProcessEnableReadWriteVmLogging
         case 0x5C: return put_fixed<u32>(buf, len, ret, 0);         // ProcessUptimeInformation-ish
+        case 0x4B: return put_fixed<u32>(buf, len, ret, 0);         // ProcessSubsystemInformation: SubsystemInformationTypeWin32
     }
     PN_INFO("[process] NtQueryInformationProcess class 0x%x not supported", cls);
     return st::INVALID_INFO_CLASS;
@@ -282,18 +294,22 @@ static NTSTATUS replace_tls(u64 buf, u32 len) {
     u32 used = 0;
     for (auto& th : live_threads()) {
         if (used == count) break;
-        u64 vec = th->teb ? *gp<u64>(th->teb + 0x58) : 0;  // ThreadLocalStoragePointer
+        // ThreadLocalStoragePointer. With 32-bit programs it is their loader that asks: ARM64 code has no DLLs with TLS there.
+        const u64 at = th->teb ? th->teb + (g_wow ? kWowTeb + 0x2C : 0x58) : 0, word = g_wow ? 4 : 8;
+        u64 vec = !at ? 0 : g_wow ? *gp<u32>(at) : *gp<u64>(at);
         if (!vec) continue;  // this thread never had TLS: it builds its own when it starts
         u64 e = buf + 16 + 24ull * used++;
         u64 fresh = *gp<u64>(e + 8);
         if (op == 0) {
-            *gp<u64>(e + 8) = gp<u64>(vec)[index];
-            gp<u64>(vec)[index] = fresh;
+            u64 old = 0;
+            std::memcpy(&old, gp<void>(vec + word * index), word);
+            *gp<u64>(e + 8) = old;
+            std::memcpy(gp<void>(vec + word * index), &fresh, word);
         } else {
-            std::memcpy(gp<void>(fresh), gp<void>(vec), 8ull * index);
-            *gp<u64>(th->teb + 0x58) = fresh;
+            std::memcpy(gp<void>(fresh), gp<void>(vec), word * index);
+            std::memcpy(gp<void>(at), &fresh, word);
             // A thread's first vector is empty and lies in its TEB: nothing for the loader to free.
-            *gp<u64>(e + 8) = vec == th->teb + 0x58 ? 0 : vec;
+            *gp<u64>(e + 8) = vec == at ? 0 : vec;
         }
         *gp<u64>(e + 16) = th->tid;
         *gp<u32>(e) = 2;
@@ -347,6 +363,18 @@ NTSYS(NtQueryInformationThread) {
             } tbi{th->exit_status, 0, th->teb, th->remote ? th->remote->pid : process().pid, th->tid,
                   affinity_mask(), 8, 0};
             return put_fixed(buf, len, ret, tbi);
+        }
+        case 0x1D: {  // ThreadWow64Context: wow64.dll keeps what the 32-bit code had when it last called, behind a machine word
+            constexpr u32 kSize = 0x2CC;  // WOW64_CONTEXT
+            if (!g_wow || th->remote || !th->teb) return st::NOT_SUPPORTED;
+            if (len != kSize) return st::INFO_LENGTH_MISMATCH;
+            const u64 cpu = *gp<u64>(th->teb + 0x1488);  // TlsSlots[WOW64_TLS_CPURESERVED]
+            if (!cpu || !AddressSpace::get().readable(cpu, 4 + kSize)) return st::NOT_SUPPORTED;
+            const u32 flags = *gp<u32>(buf);
+            std::memcpy(gp<void>(buf), gp<void>(cpu + 4), kSize);
+            *gp<u32>(buf) = flags;
+            if (ret) *ret = kSize;
+            return st::SUCCESS;
         }
         case 1: {  // ThreadTimes {created, exited, kernel, user}
             u64 v[4] = {};
@@ -408,6 +436,7 @@ NTSYS(NtQueryInformationThread) {
             return put_fixed(buf, len, ret, ga);
         }
         case 0x2A: return put_fixed<u32>(buf, len, ret, 0);  // ThreadDynamicCodePolicyInfo
+        case 0x2D: return put_fixed<u32>(buf, len, ret, 0);  // ThreadSubsystemInformation: SubsystemInformationTypeWin32
     }
     PN_INFO("[thread] NtQueryInformationThread class 0x%x not supported", cls);
     return st::INVALID_INFO_CLASS;
@@ -426,6 +455,12 @@ NTSYS(NtSetInformationThread) {
         u32 i = *gp<u32>(c.arg(2));
         for (auto& t : live_threads()) {
             if (!t->teb || !AddressSpace::get().readable(t->teb, 0x1788)) continue;
+            if (g_wow) {
+                const u64 w = t->teb + kWowTeb;
+                u64 cells = i < 64 ? w + 0xE10 : *gp<u32>(w + 0xF94);
+                if (cells) *gp<u32>(cells + 4ull * (i < 64 ? i : i - 64)) = 0;
+                continue;
+            }
             u64 cells = t->teb + 0x1480;  // TlsSlots; the rest in TlsExpansionSlots
             if (i >= 64) cells = *gp<u64>(t->teb + 0x1780), cells -= cells ? 64 * 8 : 0;
             if (cells) *gp<u64>(cells + u64(i) * 8) = 0;
@@ -496,8 +531,25 @@ NTSYS(NtRaiseException) {
         return st::SUCCESS;
     }
     if (!first_chance) {
-        logf("[exception] unhandled exception %08x at %llx, terminating", rec.ExceptionCode,
-             (unsigned long long)rec.ExceptionAddress);
+        const u64 pc = static_cast<u64>(rec.ExceptionAddress);
+        MemInfo m{};
+        const bool have_mod = pc != 0 && AddressSpace::get().query(pc & ~0xFFFull, m) && m.AllocationBase != 0;
+        if (have_mod) {
+            logf("[exception] unhandled exception %08x at %llx (base %llx +0x%llx), terminating",
+                 rec.ExceptionCode, (unsigned long long)pc, (unsigned long long)m.AllocationBase,
+                 (unsigned long long)(pc - m.AllocationBase));
+        } else {
+            logf("[exception] unhandled exception %08x at %llx, terminating", rec.ExceptionCode,
+                 (unsigned long long)pc);
+        }
+        if (rec.ExceptionCode == st::ACCESS_VIOLATION && rec.NumberParameters >= 2) {
+            const u64 kind = rec.ExceptionInformation[0];
+            logf("[exception]   fault: %s %llx",
+                 kind == 1 ? "write" : kind == 8 ? "execute" : "read",
+                 (unsigned long long)rec.ExceptionInformation[1]);
+        }
+        load_context(c, ctx);
+        dump_state(c.uc, 0);  // a user's log says where it was
         exit_process(rec.ExceptionCode);
     }
     load_context(c, ctx);
@@ -612,7 +664,7 @@ NTSYS(NtCreateThreadEx) {
     std::shared_ptr<Thread> th;
     NTSTATUS s = create_thread(start, param, flags & THREAD_CREATE_FLAGS_CREATE_SUSPENDED, reserve, c.arg(8), th);
     if (!nt_success(s)) return s;
-    *gp<u64>(c.arg(0)) = handles().insert(th, c.arg32(1) ? c.arg32(1) : 0x1FFFFF, handle_attributes(c.arg(2)));
+    put_word(c.arg(0), handles().insert(th, c.arg32(1) ? c.arg32(1) : 0x1FFFFF, handle_attributes(c.arg(2))));
     // PS_ATTRIBUTE_LIST: report the client id and TEB when asked.
     if (u64 al = c.arg(10)) {
         u64 total = *gp<u64>(al);
@@ -714,7 +766,7 @@ NTSYS(NtGetCurrentProcessorNumberEx) {
 NTSYS(NtOpenProcess) {
     u64 cid = c.arg(3);
     if (cid && *gp<u64>(cid) == process().pid) {
-        *gp<u64>(c.arg(0)) = handles().insert(process_ref(), c.arg32(1), handle_attributes(c.arg(2)));
+        put_word(c.arg(0), handles().insert(process_ref(), c.arg32(1), handle_attributes(c.arg(2))));
         return st::SUCCESS;
     }
     if (!cid) return st::INVALID_PARAMETER;
@@ -722,7 +774,7 @@ NTSYS(NtOpenProcess) {
     if (u64 pid = *gp<u64>(cid)) p = ke::open_process(pid, true);
     else if (auto t = open_thread(0, *gp<u64>(cid + 8))) p = t->remote ? t->remote : process_ref();
     if (!p) return st::INVALID_CID;
-    *gp<u64>(c.arg(0)) = handles().insert(p, c.arg32(1), handle_attributes(c.arg(2)));
+    put_word(c.arg(0), handles().insert(p, c.arg32(1), handle_attributes(c.arg(2))));
     return st::SUCCESS;
 }
 
@@ -731,7 +783,7 @@ NTSYS(NtOpenThread) {
     if (!cid) return st::INVALID_PARAMETER;
     auto th = open_thread(*gp<u64>(cid), *gp<u64>(cid + 8));
     if (!th) return st::INVALID_CID;
-    *gp<u64>(c.arg(0)) = handles().insert(th, c.arg32(1), handle_attributes(c.arg(2)));
+    put_word(c.arg(0), handles().insert(th, c.arg32(1), handle_attributes(c.arg(2))));
     return st::SUCCESS;
 }
 

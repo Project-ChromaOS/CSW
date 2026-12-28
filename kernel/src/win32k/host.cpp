@@ -7,6 +7,8 @@
 //   to the display:   f <width> <height> <stride> <header>   first, with the frame's descriptor
 //                     d <x> <y> <width> <height>             this part of the frame is new
 //                     i <x> <y> <width> <height>             where the caret is; zeros: none
+//                     c <x> <y> <buttons>                    the pointer, where it is now
+//                     k <left> <top> <right> <bottom>        where a mouse can go: a program may keep it in
 //                     n <count>                              visible top-level windows
 //                     p <text>                               the clipboard's text (\n, \\ escaped)
 //                     a 1                                    a program records: the microphone is needed
@@ -99,7 +101,7 @@ std::string numbers(char what, std::initializer_list<i32> v) {
 // The display connects once for the desktop, and once more for each window it shows alone. It says
 // what it is first:
 //   z <width> <height>          the desktop; 0 0 when nobody sees it at the moment
-//   v <hwnd> <width> <height>   a view of this window
+//   v <hwnd> <width> <height>   a view of this window; 0 0 when nobody sees it, and it keeps its size
 // and again when it has another size. Then it may send what input.cpp describes, and
 //   r<TAB>program<TAB>argument...   starts a program
 //   f                               the input comes from here now
@@ -111,6 +113,7 @@ std::string numbers(char what, std::initializer_list<i32> v) {
 //   i <x> <y> <w> <h> <x> <y> <w> <h>           the caret, and the window it is in
 //   g <1|2> <x> <y>             what a finger that moves does there: 1 scroll, 2 drag
 //   q <shape>                   the pointer (IDC_*), 0 for none
+//   c <x> <y> <buttons>         where the pointer is, in screen pixels; buttons: 1 left, 2 right, 4 middle
 //   e | m                       a view's window is gone | was minimized
 // and, for the desktop:
 //   l <hwnd> <1 if minimized><TAB>program<TAB>title   a window, new or changed;  - <hwnd>   it is gone
@@ -135,6 +138,9 @@ struct Client {
     bool closed = false, minimized = false;
     i32 touch_x = -1, touch_y = -1;
     u32 touch = 0, shape = 1;
+    i32 seen_x = -1, seen_y = -1;  // the pointer, as last told: where it is and which buttons are down
+    u32 seen_buttons = ~0u;
+    Rect clip;             // where the mouse can go, as last told
     ~Client() {
         if (frame) munmap(frame, kFrameHeader + size_t(frame_w) * frame_h * 4);
         if (memory >= 0) ::close(memory);
@@ -301,7 +307,7 @@ void compose(const Rect& dirty) {
             }
             for (const Rect& r : mine) {
                 copy_window(w, r);
-                if (w->glass) show_glass(w, r);
+                show_glass(w, r);
                 if (w->overlays) lay_over(w, r);
                 subtract(left, r);
             }
@@ -378,7 +384,8 @@ struct Outside {
         if (session_has(SLOT_CLIPBOARD) && clipboard_sequence() != clip) {
             clip = clipboard_sequence();
             std::u16string s;
-            if (clipboard_text(s) && s.size() < 100000) out.push_back("p " + escape(s));
+            if (auto image = clipboard_image(); !image.empty()) out.push_back(std::move(image));
+            else if (clipboard_text(s) && s.size() < 100000) out.push_back("p " + escape(s));
         }
         i32 n = 0;
         std::map<u64, Known> now;
@@ -450,6 +457,16 @@ void look_at(Client& c, std::vector<std::string>& out) {
         c.shape = shape;
         out.push_back(numbers('q', {static_cast<i32>(shape)}));
     }
+    if (const Rect r = cursor_clip(); std::memcmp(&r, &c.clip, sizeof r) != 0) {
+        c.clip = r;
+        out.push_back(numbers('k', {r.left, r.top, r.right, r.bottom}));
+    }
+    if (now.x != c.seen_x || now.y != c.seen_y || now.buttons != c.seen_buttons) {
+        c.seen_x = now.x;
+        c.seen_y = now.y;
+        c.seen_buttons = now.buttons;
+        out.push_back(numbers('c', {now.x, now.y, static_cast<i32>(now.buttons)}));
+    }
     std::string asked;
     {
         std::lock_guard lk(g_clients_mu);
@@ -519,6 +536,9 @@ void arrange(std::vector<std::shared_ptr<Client>>& all) {
             } else if (!w->view_w) {
                 set_view(w, vw, vh);
             }
+            // All share one screen, which has room for what is seen. A program that is upright behind the desktop would
+            // make that as high as it is wide.
+            if (c->hidden) continue;
             sw = std::max(sw, vw);
             sh = std::max(sh, vh);
             continue;
@@ -533,6 +553,12 @@ void arrange(std::vector<std::shared_ptr<Client>>& all) {
     g_w = screen_w(), g_h = screen_h();
     for (auto& c : all) {
         if (!c->known) continue;
+        // Nothing is composed for a desktop that nobody sees: what is in its memory still has the size from before. It
+        // gets the frame when it is seen again, with all of it drawn anew.
+        if (!c->view && c->hidden) {
+            c->fresh |= other;
+            continue;
+        }
         if (!c->view && (c->fresh || other)) send_frame(*c, kFrameFd, g_w, g_h);
         if (c->view && c->fresh && c->frame) send_frame(*c, c->memory, c->frame_w, c->frame_h);
         if (c->fresh || (other && !c->view)) display().dirty = Rect{0, 0, g_w, g_h};
@@ -709,7 +735,9 @@ i64 now_us() {
             h->height = static_cast<u32>(g_h);
             h->stride = static_cast<u32>(g_w * 4);
             h->frames.fetch_add(1, std::memory_order_release);
-            say(numbers('d', {dirty.left, dirty.top, dirty.width(), dirty.height()}));
+            // Not to one that does not know the frame's size yet.
+            for (auto& c : all)
+                if (c->known && !c->view && !c->fresh) say(*c, numbers('d', {dirty.left, dirty.top, dirty.width(), dirty.height()}));
             unwritten = true;
         }
         if (const int needed = (power_required(now_ms()) & kDisplayRequired) != 0; desk && needed != awake) {
@@ -776,6 +804,10 @@ i64 now_us() {
         if (display().event_log == 1 && display().services == 3 && signalled(u"\\BaseNamedObjects\\SC_AutoStartComplete")) {
             display().event_log = 2;
             run_program("r\t--no-console\t--system\tsc.exe\tstart\tEventLog", true);
+        }
+        if (display().workstation == 1 && display().services == 3 && signalled(u"\\BaseNamedObjects\\SC_AutoStartComplete")) {
+            display().workstation = 2;
+            run_program("r\t--no-console\t--system\tsc.exe\tstart\tLanmanWorkstation", true);
         }
         if (logon > 0 && kill(logon, 0) != 0) {
             logon = -1;
@@ -868,7 +900,7 @@ void take_line(const std::string& line, Client* from = nullptr) {
         return;
     }
     if (!ready()) {
-        if (line[0] == 'p') {
+        if (line[0] == 'p' || line[0] == 'I') {
             std::lock_guard lk(g_held_mu);
             g_held_clip = line;
         }
@@ -879,7 +911,7 @@ void take_line(const std::string& line, Client* from = nullptr) {
         std::lock_guard lk(g_held_mu);
         std::swap(held, g_held_clip);
     }
-    if (!held.empty() && line[0] != 'p') input_line(held);
+    if (!held.empty() && line[0] != 'p' && line[0] != 'I') input_line(held);
     if (line[0] == 'x') {
         UserGuard g;
         if (Window* w = window(std::strtoull(line.c_str() + 1, nullptr, 10))) post_message(w, 0x112 /*WM_SYSCOMMAND*/, 0xF060 /*SC_CLOSE*/, 0);
@@ -892,7 +924,8 @@ void take_line(const std::string& line, Client* from = nullptr) {
             if (Window* w = window(from->view); w && (w->style() & WS_MINIMIZE)) fit_later(w);
             bring_to_front(from->view);
         } else if (display().front != from->view) {
-            if (line[0] == 'm' && line.ends_with(" 0")) return;  // a mouse that only passes
+            unsigned buttons = 0;
+            if (line[0] == 'm' && std::sscanf(line.c_str(), "m %*d %*d %u", &buttons) == 1 && !buttons) return;  // a mouse that only passes
             bring_to_front(from->view);
         }
     }
@@ -999,6 +1032,11 @@ bool want_services() {
     u32 none = 0;
     if (display().services.compare_exchange_strong(none, 1)) display().ev.notify_all();
     return true;
+}
+
+void want_workstation() {
+    u32 none = 0;
+    if (display().workstation.compare_exchange_strong(none, 1)) display().ev.notify_all();
 }
 
 void want_event_log() {

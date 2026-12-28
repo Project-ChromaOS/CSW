@@ -5,7 +5,14 @@ a Pixel 10 Pro ([scripts/test_apps.sh](../scripts/test_apps.sh)): one with windo
 fault, one for the console has to do some work of its kind and print the right thing. That is a beginning, and no promise that
 everything in a program works. [Tell us](https://github.com/everettjf/PocketNT/issues/new/choose) of what you tried, whether it works or not.
 
-Last tested with PocketNT 0.2.0 and Windows 11 26H2. The website has [the same list to search](https://pocketnt.com/software), made from the tables below.
+Last tested with PocketNT 0.2.5 and Windows 11 26H2. The website has [the same list to search](https://pocketnt.com/software), made from the tables below.
+
+## With one tap
+
+**Get programs** in the menu installs Google Chrome, VLC, Notepad++ and 7-Zip. The app downloads each from its maker's own site and
+unpacks it inside Windows ([get.cmd](../app/res/raw/get.cmd)), so a 32-bit installer is no obstacle, and puts it on
+the desktop and in Start. Everything but Chrome, which is always the newest, is checked against a known SHA-256. Chrome installed
+this way does not update itself: install it again for a newer one.
 
 ## With windows
 
@@ -20,7 +27,7 @@ Last tested with PocketNT 0.2.0 and Windows 11 26H2. The website has [the same l
 | [Visual Studio Code](https://code.visualstudio.com/) | 1.151.1 | the ARM64 zip. The installer is an x86 program |
 | [Paint.NET](https://www.getpaint.net/) | 5.2.1 | the portable ARM64 zip. Brings its own .NET |
 | [HandBrake](https://handbrake.fr/) | 1.12.0 | the ARM64 zip. Needs [.NET 10](#net) |
-| [Firefox](https://www.mozilla.org/firefox/) | 162.0.2 | the ARM64 installer, with 7-Zip. See [below](#firefox). Windows' H.264 decoder does not run in it |
+| [Firefox](https://www.mozilla.org/firefox/) | 162.0.2 | the ARM64 installer. Before 0.2.5, with *Take out the program*; see [below](#installers). Windows' H.264 decoder does not run in it |
 | [LibreOffice](https://www.libreoffice.org/) | 26.8.4 | the ARM64 MSI. Takes about 15 minutes to install. Its test makes a text, a sheet, slides and a drawing, saves them as OpenDocument, Microsoft Office and PDF files, and reads them again |
 | [Bandizip](https://www.bandisoft.com/bandizip/) | December 2026 | the ARM64 installer is an x86 program: unpack it with 7-Zip and rename `Bandizip.a64.exe` to `Bandizip.exe` |
 | [Everything](https://www.voidtools.com/) | 1.4.1.1032 | the ARM64 zip |
@@ -31,7 +38,7 @@ Last tested with PocketNT 0.2.0 and Windows 11 26H2. The website has [the same l
 | [OpenTTD](https://www.openttd.org/) | 16.0 | the ARM64 zip |
 | [DOSBox-X](https://dosbox-x.com/) | 2026.12.01 | the ARM64 zip. It asks for a folder first |
 | [Godot](https://godotengine.org/) | 4.8 | the ARM64 zip. Its project manager was tried |
-| [Zen](https://zen-browser.app/) | 1.28b | the ARM64 installer, with 7-Zip, as for [Firefox](#firefox) |
+| [Zen](https://zen-browser.app/) | 1.28b | the ARM64 installer, as for Firefox: see [below](#installers) |
 | [PicView](https://picview.org/) | 5.3.1 | the ARM64 zip. Its window opens, **but the picture stays gray** |
 | [Microsoft Edge](https://www.microsoft.com/edge) | 158 | comes with Windows. Its own PDF viewer **stays empty**: use SumatraPDF |
 
@@ -73,6 +80,26 @@ version where there is one: it starts faster and needs less memory.
 | [RetroArch](https://www.retroarch.com/) 1.22.2 | the x64 7z | its menu opens |
 | [ScummVM](https://www.scummvm.org/) 2026.4.0 | the x64 zip | its window opens |
 | [Snes9x](https://www.snes9x.com/) 1.63 | the x64 zip | its window opens. **No sound**: it wants XAudio2 |
+| [Roblox Studio](https://create.roblox.com/) | its installer | installs, starts, and shows the page to log in. We did not log in, so what comes after is **not tried** |
+| [WinRust](https://github.com/HuhDept/WinRust) 0.9.0 | its installer | a desktop of its own: taskbar, Start and file manager work. Its file search **does not get installed**: it needs the Task Scheduler |
+
+## For x86 (32-bit)
+
+32-bit programs run since 0.2.5, with Prism too, and so do their installers. A Windows installed by an earlier version gets the
+32-bit part of Windows when PocketNT is updated.
+
+| Program | What to get | Tried |
+| --- | --- | --- |
+| [Firefox](https://www.firefox.com/) 162.0.2 | the 32-bit installer | installs, and opens a web page |
+| [7-Zip](https://www.7-zip.org/) 26.06 | the x86 installer | installs, and its window opens |
+| [Notepad++](https://notepad-plus-plus.org/) 8.9.9.1 | the x86 installer | installs, and its window opens |
+| [WinMerge](https://winmerge.org/) 2.16.60.2 | the x86 installer | installs, and its window opens |
+| [VLC](https://www.videolan.org/) 3.0.24 | the win32 installer | installs, and its window opens |
+| [SumatraPDF](https://www.sumatrapdfreader.org/) 3.6.1 | the 32-bit installer | installs, and its window opens |
+| [PuTTY](https://www.chiark.greenend.org.uk/~sgtatham/putty/) 0.85 | the 32-bit `putty.exe` | its window opens |
+| [MPC-HC](https://github.com/clsid2/mpc-hc) 2.8.7 | the x86 zip | its window opens |
+| [Python](https://www.python.org/) 3.15.3 | the win32 zip | a script |
+| [Visual C++ libraries](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist) | Microsoft's `vc_redist.x86.exe` | installs |
 
 More programs and games are next. [Tell us](https://github.com/everettjf/PocketNT/issues/new/choose) of those you tried.
 
@@ -80,8 +107,7 @@ More programs and games are next. [Tell us](https://github.com/everettjf/PocketN
 
 ### Installers
 
-PocketNT runs 64-bit programs. **The installer of a 64-bit program is often a 32-bit program (x86)**, which does not run; PocketNT says
-so. Then look for:
+The installer of a 64-bit program is often a 32-bit program (x86). Since 0.2.5 these run as on a PC. If one does not get to its end, look for:
 
 - an **MSI**, such as LibreOffice's, Neovim's and PuTTY's: open it as usual;
 - a **zip or 7z**, often called *portable*: unpack it into `C:\Program Files`, with the folder windows or 7-Zip.
@@ -89,10 +115,9 @@ so. Then look for:
 7-Zip also opens many installers. A program that was unpacked has no entry in Start: use *Show more options* → *Send to* →
 *Desktop (create shortcut)* on its `.exe`.
 
-### Firefox
-
-The download is an ARM64 program with an x86 installer inside. Open it with 7-Zip (*Open archive*), copy the folder `core` to
-`C:\Program Files`, and call it `Mozilla Firefox`.
+As long as the 32-bit part of Windows is not there, PocketNT offers *Take out the program* instead: it unpacks the 64-bit program in the
+installer and puts it into Start. That is tested with Firefox, Helium and Notepad++. It cannot take programs out of installers made with
+Inno Setup, such as Telegram's, and says so.
 
 ### .NET
 
@@ -114,7 +139,7 @@ these libraries has it in `C:\Windows\System32`.
 
 | Program | Why |
 | --- | --- |
-| 32-bit programs (x86) | Windows' 32-bit DLLs are not installed; see the [roadmap](roadmap.md) |
+| [Smooth](https://github.com/fursonek/smooth) 0.6.0 | starts, but draws wrongly: it is made with parts of Windows.UI.Composition that come [later](roadmap.md) |
 | Games and emulators that need OpenGL 3 or later, such as mGBA and Teeworlds | Windows itself brings OpenGL 1.1, the rest comes with a GPU's Windows driver |
 | Settings, the Store and other packaged apps | need Windows' package platform and XAML, which come [later](roadmap.md#later) |
 | Remote Desktop Connection | it asks for the password in a window made with XAML |

@@ -139,7 +139,8 @@ std::string encode_spec(const BootSpec& s) {
     w.bytes(s.runtime_data);
     w.bytes(s.window);
     w.num(s.process_flags);
-    for (u64 v : {s.std_in, s.std_out, s.std_err, s.console, s.parent_pid, s.token}) w.num(v);
+    w.num(s.machine);
+    for (u64 v : {s.std_in, s.std_out, s.std_err, s.console, s.parent_pid, s.token, s.protection}) w.num(v);
     w.num<u32>(s.handles.size());
     for (auto& h : s.handles) w.out += encode_handle(h);
     w.num<u8>(s.child);
@@ -160,7 +161,8 @@ bool decode_spec(const std::string& data, BootSpec& s) {
     s.runtime_data = r.bytes();
     s.window = r.bytes();
     s.process_flags = r.num<u32>();
-    for (u64* v : {&s.std_in, &s.std_out, &s.std_err, &s.console, &s.parent_pid, &s.token}) *v = r.num<u64>();
+    s.machine = r.num<u16>();
+    for (u64* v : {&s.std_in, &s.std_out, &s.std_err, &s.console, &s.parent_pid, &s.token, &s.protection}) *v = r.num<u64>();
     u32 n = r.num<u32>();
     if (n > 4096) return false;
     for (u32 i = 0; i < n && r.ok; ++i) {
@@ -257,7 +259,14 @@ std::string gpu_program() {
     return {};
 }
 
-[[noreturn]] void exec_gpu(std::vector<int>& fds) {
+std::string vulkan_program() {
+    std::string dir = g_self.substr(0, g_self.rfind('/') + 1);
+    for (const char* name : {"pntvk", "libpntvk.so"})
+        if (access((dir + name).c_str(), X_OK) == 0) return dir + name;
+    return {};
+}
+
+[[noreturn]] void exec_daemon(std::vector<int>& fds, const std::string& path, const char* argv0) {
     int n = static_cast<int>(fds.size());
     for (int& fd : fds) fd = fcntl(fd, F_DUPFD_CLOEXEC, 200);
     for (int k = 0; k < n; ++k) dup2(fds[k], k);
@@ -265,14 +274,21 @@ std::string gpu_program() {
     sigset_t none;
     sigemptyset(&none);
     sigprocmask(SIG_SETMASK, &none, nullptr);
-    std::string path = gpu_program();
-    execl(path.c_str(), "pntgpu", nullptr);
+    execl(path.c_str(), argv0, nullptr);
     _exit(127);
+}
+
+[[noreturn]] void exec_gpu(std::vector<int>& fds) {
+    exec_daemon(fds, gpu_program(), "pntgpu");
+}
+
+[[noreturn]] void exec_vulkan(std::vector<int>& fds) {
+    exec_daemon(fds, vulkan_program(), "pntvk");
 }
 
 // What comes with a request, before the child's own descriptors.
 struct Request {
-    enum : u32 { Child, Gpu } what = Child;
+    enum : u32 { Child, Gpu, Vulkan } what = Child;
     u32 alive = 0;   // the session's liveness descriptor comes too
     int32_t sid = 0;  // the session (of the host) the one who asks is in
 };
@@ -302,6 +318,7 @@ struct Request {
             if (r.sid != sid) setsid();  // a service's: not the terminal's
             std::vector<int> own(fds.begin() + 2 + (r.alive ? 1 : 0), fds.end());
             if (r.what == Request::Gpu) exec_gpu(own);
+            if (r.what == Request::Vulkan) exec_vulkan(own);
             // Above what is moved around next.
             int ask = fcntl(fds[1], F_DUPFD, 300), alive = r.alive ? fcntl(fds[2], F_DUPFD, 300) : -1;
             for (int& fd : own) fd = fcntl(fd, F_DUPFD_CLOEXEC, 300);
@@ -412,6 +429,8 @@ static int request(decltype(Request::what) what, const std::vector<int>& fds) {
 }
 int spawn_child(const std::vector<int>& fds) { return request(Request::Child, fds); }
 int spawn_gpu(const std::vector<int>& fds) { return request(Request::Gpu, fds); }
+bool vulkan_available() { return !vulkan_program().empty(); }
+int spawn_vulkan(const std::vector<int>& fds) { return request(Request::Vulkan, fds); }
 
 // ---- in a child ----
 

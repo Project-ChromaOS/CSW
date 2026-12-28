@@ -29,8 +29,10 @@ namespace pn::win32k {
 namespace {
 
 constexpr u64 kMagic = 0x3130534553544E50ull;
-constexpr u64 kBlockMagic = 0x4B4C42;
+constexpr u32 kBlockMagic = 0x4B4C42;
+constexpr u32 kBlockPunched = 0x4B4C43;
 constexpr int kBins = 176;
+constexpr u64 kMadviseMin = 256 << 10;  // giving back and getting again takes some 70 us even for small ones
 
 struct Root {
     u64 magic;
@@ -49,6 +51,12 @@ struct Block {  // in front of every allocation
     u64 size;
 };
 static_assert(sizeof(Block) == 16);
+
+// Interior page range [a, e) strictly after the Block header + freelist link and within the block.
+void punch_range(u64 b, u64 total, u64& a, u64& e) {
+    a = align_up(b + sizeof(Block) + 8, kPage);
+    e = align_down(b + total, kPage);
+}
 
 Root* root() { return reinterpret_cast<Root*>(kSessionBase); }
 
@@ -255,7 +263,8 @@ u64 shm_alloc(u64 size) {
     int bin = bin_of(size + sizeof(Block), total);
     if (bin >= kBins) fatal("session: a block of %llu bytes", (unsigned long long)size);
     u64 b = r->bins[bin];
-    if (b) {
+    const bool reused = b != 0;
+    if (reused) {
         r->bins[bin] = *reinterpret_cast<u64*>(b + sizeof(Block));
     } else {
         if (r->bump + total > kSessionBase + kSessionSize) fatal("session: out of shared memory");
@@ -263,27 +272,53 @@ u64 shm_alloc(u64 size) {
         r->bump += total;
     }
     auto* h = reinterpret_cast<Block*>(b);
+    const bool punched = reused && h->magic == kBlockPunched;
     h->magic = kBlockMagic;
     h->bin = static_cast<u32>(bin);
     h->size = total;
-    std::memset(reinterpret_cast<void*>(b + sizeof(Block)), 0, size);
-    return b + sizeof(Block);
+    u64 p = b + sizeof(Block);
+    if (reused) {
+        if (punched) {
+            // Interior pages were punched with MADV_REMOVE on free and read back as zero;
+            // only clear the unpunched head and tail so untouched pages stay unallocated.
+            u64 a, e;
+            punch_range(b, total, a, e);
+            if (e > a) {
+                u64 end = p + size;
+                u64 head_end = end < a ? end : a;
+                if (head_end > p) std::memset(reinterpret_cast<void*>(p), 0, head_end - p);
+                if (end > e) {
+                    u64 tail_start = p > e ? p : e;
+                    std::memset(reinterpret_cast<void*>(tail_start), 0, end - tail_start);
+                }
+            } else {
+                std::memset(reinterpret_cast<void*>(p), 0, size);
+            }
+        } else {
+            std::memset(reinterpret_cast<void*>(p), 0, size);
+        }
+    }
+    // Fresh bump-allocated blocks come from untouched memfd pages, which Linux already zeroes.
+    return p;
 }
 
 void shm_free(u64 p) {
     if (!in_session(p) || (p & 15)) return;
     HeapGuard g;
-    auto* h = reinterpret_cast<Block*>(p - sizeof(Block));
+    u64 b = p - sizeof(Block);
+    auto* h = reinterpret_cast<Block*>(b);
     if (h->magic != kBlockMagic) return;
-    h->magic = 0;
-    Root* r = root();
-    // Large blocks give their pages back; the header page stays.
-    if (h->size >= (256 << 10)) {
-        u64 a = align_up(p + 8, kPage), e = align_down(p - sizeof(Block) + h->size, kPage);
-        if (e > a) madvise(reinterpret_cast<void*>(a), e - a, MADV_REMOVE);
+    bool punched = false;
+    // Give interior pages back for large blocks; the header page and freelist link stay.
+    if (h->size >= kMadviseMin) {
+        u64 a, e;
+        punch_range(b, h->size, a, e);
+        if (e > a && madvise(reinterpret_cast<void*>(a), e - a, MADV_REMOVE) == 0) punched = true;
     }
+    h->magic = punched ? kBlockPunched : 0;
+    Root* r = root();
     *reinterpret_cast<u64*>(p) = r->bins[h->bin];
-    r->bins[h->bin] = p - sizeof(Block);
+    r->bins[h->bin] = b;
 }
 
 u64& session_slot(int i) { return root()->slots[i]; }

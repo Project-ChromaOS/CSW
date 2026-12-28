@@ -25,9 +25,11 @@
 #include "ke.hpp"
 #include "log.hpp"
 #include "nt/accounts.hpp"
+#include "nt/disc.hpp"
 #include "timezone.hpp"
 #include "nt/token.hpp"
 #include "syscall.hpp"
+#include "win32k/win32k.hpp"
 #include "vm.hpp"
 
 namespace pn {
@@ -104,8 +106,25 @@ static void setup_kusd() {
     const int fd = win32k::kTimeFd;
     map_kusd();
     u64 at = kUserSharedData;
-    if (!nt_success(AddressSpace::get().map_view(at, kPage, MEM_PRIVATE, PAGE_READONLY, fd, 0, true, nullptr)))
-        fatal("cannot map KUSER_SHARED_DATA at 0x7FFE0000");
+    auto map = [&] { return nt_success(AddressSpace::get().map_view(at, kPage, MEM_PRIVATE, PAGE_READONLY, fd, 0, true, nullptr)); };
+    if (!map()) {
+        // On a tablet of Huawei's something is there already. What is only kept, and not used, makes room.
+        const int why = errno;
+        bool kept = false;
+        if (FILE* f = std::fopen("/proc/self/maps", "re")) {
+            char line[512];
+            unsigned long long a, b;
+            char how[8];
+            while (std::fgets(line, sizeof line, f)) {
+                if (std::sscanf(line, "%llx-%llx %7s", &a, &b, how) != 3 || a >= 1ull << 32) continue;
+                PN_INFO("[vm] there already: %.*s", static_cast<int>(std::strcspn(line, "\n")), line);
+                kept |= a <= at && at + kPage <= b && !std::strncmp(how, "---", 3);
+            }
+            std::fclose(f);
+        }
+        if (!kept || munmap(reinterpret_cast<void*>(at), kPage) != 0 || !map())
+            fatal("cannot map KUSER_SHARED_DATA at 0x7FFE0000: %s", strerror(why));
+    }
 
     u8* k = g_kusd_rw;
     *reinterpret_cast<u32*>(k + kusd::TickCountMultiplier) = 0x0FA00000;
@@ -201,7 +220,7 @@ std::shared_ptr<Section> open_image_section(const std::u16string& nt_path, NTSTA
         status = st::OBJECT_NAME_NOT_FOUND;
         return nullptr;
     }
-    int fd = ::open(rp.host.c_str(), O_RDONLY | O_CLOEXEC);
+    int fd = disc_fill(rp.host) ? ::open(rp.host.c_str(), O_RDONLY | O_CLOEXEC) : -1;
     if (fd < 0) {
         status = st::ACCESS_DENIED;
         return nullptr;
@@ -225,15 +244,114 @@ namespace teb {
 constexpr u32 ExceptionList = 0x0, StackBase = 0x8, StackLimit = 0x10, Self = 0x30, ClientId = 0x40,
               Peb = 0x60, CurrentLocale = 0x108, ActivationStack = 0x290, ActivationContextStackPointer = 0x2C8,
               GdiTebBatch = 0x2F0, RealClientId = 0x7D8, StaticUnicodeString = 0x1258, StaticUnicodeBuffer = 0x1268,
-              DeallocationStack = 0x1478, SameTebFlags = 0x17EE;
+              DeallocationStack = 0x1478, ClientDpiContext = 0x8E8, SameTebFlags = 0x17EE;
+}
+
+// Of a 32-bit process: the 32-bit ntdll, and what it is started with.
+u64 g_ntdll32 = 0;
+static u64 g_start32 = 0;
+
+// The 32-bit TEB, stack and registers of a thread. The registers are where wow64.dll takes them from, at the top of the other stack.
+static bool wow_thread(Thread* th, u64 reserve) {
+    auto& as = AddressSpace::get();
+    VmPlacement low;
+    low.zero_bits = 0x7FFFFFFF;
+    u64 sb = 0, ss = align_up(reserve ? reserve : 1 << 20, kAllocationGranularity);
+    if (!nt_success(as.allocate(sb, ss, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE, low))) return false;
+    const u64 t = th->teb, w = t + kWowTeb, peb32 = process().peb + kWowPeb;
+    auto put = [&](u32 at, u64 v) { *gp<u32>(w + at) = static_cast<u32>(v); };
+    put(0x0, 0xFFFFFFFF);  // ExceptionList
+    put(0x4, sb + ss), put(0x8, sb);
+    put(0x18, w);
+    put(0x20, process().pid), put(0x24, th->tid);
+    put(0x30, peb32);
+    put(0xC4, g_config.lcid);
+    put(0x1A8, w + 0x1AC);                          // ActivationContextStackPointer, to the one that follows
+    put(0x1B0, w + 0x1B0), put(0x1B4, w + 0x1B0);  // its FrameListCache, empty
+    put(0x1B8, 2);
+    put(0x1D4, 0x4D8);                              // GdiTebBatch
+    put(0x6B4, process().pid), put(0x6B8, th->tid);
+    *gp<u16>(w + 0xBF8 + 2) = 261 * 2, put(0xBFC, w + 0xC00);
+    put(0xE0C, sb);
+    put(0xF70, t);
+    *gp<i32>(w + 0xFDC) = -static_cast<i32>(kWowTeb);  // WowTebOffset
+    *gp<i32>(t + 0x180C) = kWowTeb;
+    *gp<u64>(t) = w;
+    // WOW64_CPURESERVED {Flags, Machine}, then a CONTEXT of x86 and room for the state of XSAVE.
+    const u64 area = align_down(th->stack_base - 0x1000, 16), ctx = area + 4;
+    *gp<u16>(area) = 1, *gp<u16>(area + 2) = IMAGE_FILE_MACHINE_I386;
+    auto reg = [&](u32 at, u64 v) { *gp<u32>(ctx + at) = static_cast<u32>(v); };
+    reg(0x0, 0x1003F);  // CONTEXT_ALL
+    reg(0x1C, 0x27F), reg(0x24, 0xFFFF);            // FloatSave: control and tag words
+    reg(0x8C, 0x2B), reg(0x90, 0x53), reg(0x94, 0x2B), reg(0x98, 0x2B);  // gs fs es ds
+    reg(0xA4, th->param), reg(0xB0, th->start);     // ebx eax
+    reg(0xB8, g_start32), reg(0xBC, 0x23), reg(0xC0, 0x202), reg(0xC4, sb + ss - 16), reg(0xC8, 0x2B);  // eip cs flags esp ss
+    *gp<u16>(ctx + 0xCC) = 0x27F, *gp<u32>(ctx + 0xCC + 24) = 0x1F80;  // FXSAVE: control word, MXCSR
+    *gp<u64>(t + 0x1480 + 8 * 1) = area;            // TlsSlots: WOW64_TLS_CPURESERVED
+    *gp<u64>(t + 0x1480 + 8 * 10) = peb32 + 0x800;  // WOW64_TLS_WOW64INFO
+    th->stack_base = area;
+    return true;
+}
+
+// The 32-bit PEB and parameters, which say the same as the others, and what the native ntdll is told about the other one.
+static void wow_process(u64 p, u64 pp) {
+    const u64 w = p + kWowPeb;
+    auto put = [&](u32 at, u64 v) { *gp<u32>(w + at) = static_cast<u32>(v); };
+    static constexpr u16 kSame[][2] = {{0x8, 0x4}, {0x10, 0x8}, {0x68, 0x38}, {0xA0, 0x58}, {0xA8, 0x5C}, {0xB0, 0x60}, {0xB8, 0x64}, {0xBC, 0x68},
+                                       {0xC0, 0x70}, {0xC4, 0x74}, {0xC8, 0x78}, {0xD0, 0x7C}, {0xD8, 0x80}, {0xE0, 0x84}, {0x118, 0xA4},
+                                       {0x11C, 0xA8}, {0x120, 0xAC}, {0x124, 0xB0}, {0x128, 0xB4}, {0x12C, 0xB8}, {0x130, 0xBC},
+                                       {0x138, 0xC0}, {0x2C0, 0x1D4}, {0x2F8, 0x1F8}};
+    for (auto [from, to] : kSame) put(to, *gp<u32>(p + from));
+    put(0x8C, (0x800 - 0x600) / 4), put(0x90, w + 0x600);  // room for the list of heaps
+    // As with the 64-bit one, the strings follow: ntdll moves the block as a whole.
+    constexpr u32 kSize = 0x300;
+    const u32 env = *gp<u32>(pp + 0x3F0);
+    const u64 q = alloc_guest(kSize + *gp<u32>(pp) + 64 + env);
+    u64 pool = q + kSize;
+    auto word = [&](u32 to, u32 from) { *gp<u32>(q + to) = *gp<u32>(pp + from); };
+    auto text = [&](u32 to, u32 from) { 
+        const auto* us = gp<UnicodeString>(pp + from);
+        *gp<u32>(q + to) = *gp<u32>(pp + from);
+        if (!us->Buffer) return;
+        std::memcpy(gp<void>(pool), gp<void>(us->Buffer), us->MaximumLength);
+        *gp<u32>(q + to + 4) = static_cast<u32>(pool);
+        pool += align_up(us->MaximumLength, 8);
+    };
+    word(0x8, 0x8), word(0x10, 0x10), word(0x14, 0x18), word(0x18, 0x20), word(0x1C, 0x28), word(0x20, 0x30);
+    text(0x24, 0x38), word(0x2C, 0x48), text(0x30, 0x50), text(0x38, 0x60), text(0x40, 0x70);
+    for (u32 i = 0; i < 9; ++i) word(0x4C + 4 * i, 0x88 + 4 * i);
+    text(0x70, 0xB0), text(0x78, 0xC0), text(0x80, 0xD0), text(0x88, 0xE0);
+    word(0x290, 0x3F0);
+    *gp<u32>(q) = *gp<u32>(q + 4) = static_cast<u32>(pool - q);
+    // An environment of its own: the 64-bit ntdll frees the other when it has its copy.
+    pool = align_up(pool, 16);
+    std::memcpy(gp<void>(pool), gp<void>(*gp<u64>(pp + 0x80)), env);
+    *gp<u32>(q + 0x48) = static_cast<u32>(pool);
+    put(0x10, q);
+    const u64 info = w + 0x800;  // WOW64INFO: page size, flags of the processor and of the process, machines
+    *gp<u32>(info) = kPage;
+    *gp<u16>(info + 0x10) = IMAGE_FILE_MACHINE_ARM64, *gp<u16>(info + 0x12) = IMAGE_FILE_MACHINE_I386;
+    // PS_SYSTEM_DLL_INIT_BLOCK
+    const u64 block = g_ntdll.LdrSystemDllInitBlock;
+    u64 b = align_down(block, kPage), n = 2 * kPage;
+    if (mprotect(gp<void>(b), n, PROT_READ | PROT_WRITE) != 0) fatal("ntdll cannot be told about 32-bit code");
+    *gp<u64>(block + 0x8) = g_ntdll32 - *gp<u32>(g_ntdll32 + *gp<u32>(g_ntdll32 + 0x3C) + 24 + 0x1C);
+    static constexpr const char* kShared[] = {"LdrInitializeThunk", "KiUserExceptionDispatcher", "KiUserApcDispatcher", "KiUserCallbackDispatcher",
+                                              "RtlUserThreadStart", "RtlpQueryProcessDebugInformationRemote", nullptr, "LdrSystemDllInitBlock"};
+    for (u32 i = 0; i < std::size(kShared); ++i)
+        *gp<u64>(block + 0x18 + 8 * i) = kShared[i] ? pe_export(g_ntdll32, kShared[i]) : g_ntdll32;
 }
 
 NTSTATUS setup_thread_memory(Thread* th, u64 reserve, u64 commit) {
     (void)commit;
     auto& as = AddressSpace::get();
-    u64 t = 0, ts = 0x2000;
-    NTSTATUS s = as.allocate(t, ts, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    u64 t = 0, ts = g_wow ? 0x4000 : 0x2000;
+    VmPlacement low;
+    if (g_wow) low.zero_bits = 0x7FFFFFFF;
+    NTSTATUS s = as.allocate(t, ts, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE, low);
     if (!nt_success(s)) return s;
+    const u64 reserve32 = reserve;
+    if (g_wow) reserve = 0x40000;  // of the ARM64 code
     if (!reserve) reserve = 1 << 20;
     reserve = align_up(reserve, kAllocationGranularity);
     u64 sb = 0, ss = reserve;
@@ -268,6 +386,8 @@ NTSTATUS setup_thread_memory(Thread* th, u64 reserve, u64 commit) {
     us->MaximumLength = 261 * 2;
     us->Buffer = t + teb::StaticUnicodeBuffer;
     *gp<u64>(t + teb::DeallocationStack) = sb;
+    *gp<u32>(t + teb::ClientDpiContext) = win32k::thread_dpi_context();
+    if (g_wow && !wow_thread(th, reserve32)) return st::NO_MEMORY;
     if (g_ec) {  // CHPEV2_CPUAREA_INFO, the x64 context, the doorbell, and the translator's own stack
         const u64 area = alloc_guest(0x43000), stack = area + 0x3000;
         *gp<u64>(area + 8) = stack + 0x40000;
@@ -421,6 +541,22 @@ static void install_inherited(const BootSpec& spec) {
     }
 }
 
+// Android allows all apps together 32 processes of this kind, and a browser alone makes a dozen. What Chromium does on a phone
+// with little memory is asked for here: services within the browser, no page in waiting, and pages that share processes from
+// a few on. Pages of different sites stay apart as before. Whoever chooses features themselves has their way.
+// Gives the command line back, with that in it.
+static std::u16string fewer_processes(const std::u16string& image, const std::u16string& line) {
+    const std::u16string name = upcase(image.substr(image.rfind(u'\\') + 1));
+    if ((name != u"MSEDGE.EXE" && name != u"CHROME.EXE") || line.find(u"--type=") != line.npos || line.find(u"able-features") != line.npos ||
+        line.find(u"--renderer-process-limit") != line.npos)
+        return line;
+    // After the program: what follows --single-argument is an address, whatever it is.
+    size_t at = line.rfind(u'"', 0) == 0 ? line.find(u'"', 1) : line.find(u' ');
+    at = at == line.npos ? line.size() : at + (line[at] == u'"');
+    return line.substr(0, at) + u" --renderer-process-limit=3 --enable-features=NetworkServiceInProcess2 --disable-features=RendererAppContainer,"
+           u"SpareRendererForSitePerProcess,AudioServiceOutOfProcess,StorageServiceOutOfProcess,msEntityExtraction" + line.substr(at);
+}
+
 [[noreturn]] void boot(const BootSpec& spec) {
     auto& as = AddressSpace::get();
     auto& proc = process();
@@ -433,6 +569,13 @@ static void install_inherited(const BootSpec& spec) {
     NTSTATUS s;
     auto exe = open_image_section(dos_to_nt(spec.image), s);
     if (exe && x64_allowed()) g_ec = exe->img.machine == IMAGE_FILE_MACHINE_AMD64 && !exe->img.il_only;
+    if (exe && !g_ec && spec.machine == IMAGE_FILE_MACHINE_AMD64 && exe->img.machine == IMAGE_FILE_MACHINE_ARM64 && x64_allowed()) {
+        g_ec = true;  // regsvr32.exe starts itself so for a DLL for x64
+        auto other = open_image_section(dos_to_nt(spec.image), s);
+        if (other && other->img.machine == IMAGE_FILE_MACHINE_AMD64) exe = other;
+        else g_ec = false;
+    }
+    if (exe && x86_allowed()) g_wow = exe->img.x86();
     // A program that cannot be moved has its place before anything else takes some of it.
     u64 eb = 0;
     if (exe && exe->img.runs() && !exe->img.reloc_rva && !nt_success(map_image(exe, eb))) eb = 0;
@@ -460,6 +603,12 @@ static void install_inherited(const BootSpec& spec) {
     g_ntdll.LdrSystemDllInitBlock = pe_export(nb, "LdrSystemDllInitBlock");
     if (!g_ntdll.LdrInitializeThunk || !g_ntdll.RtlUserThreadStart) fatal("ntdll.dll lacks its entry points");
     bind_syscalls(nb, "ntdll.dll");
+    if (g_wow) {
+        auto other = open_image_section(u"\\??\\C:\\Windows\\SysWOW64\\ntdll.dll", s);
+        if (!other || !nt_success(s = map_image(other, g_ntdll32))) fatal("cannot map the 32-bit ntdll.dll (0x%x)", s);
+        g_start32 = pe_export(g_ntdll32, "RtlUserThreadStart");
+        PN_INFO("[wow] a 32-bit program, its ntdll at %llx", (unsigned long long)g_ntdll32);
+    }
     // The folders of the user's profile. Programs expect the shell to have made them.
     for (const char* d : {"Desktop", "Documents", "Downloads", "Pictures", "Music", "Videos", "Favorites", "Links",
                           "Saved Games", "Searches", "Contacts", "AppData/Local/Temp", "AppData/LocalLow",
@@ -489,9 +638,12 @@ static void install_inherited(const BootSpec& spec) {
     prepare_accounts(proc.image_path);
 
     // PEB.
-    u64 p = proc.peb ? proc.peb : alloc_guest(0x1000);
+    u64 p = proc.peb ? proc.peb : alloc_guest(g_wow ? 0x2000 : 0x1000);
     proc.peb = p;
     *gp<u64>(p + peb::Mutant) = ~0ull;
+    // BitField: IsProtectedProcess, IsProtectedProcessLight
+    if (spec.protection) *gp<u8>(p + 3) |= (spec.protection & 7) == 1 ? 0x42 : 0x02;
+    proc.protection = static_cast<u8>(spec.protection);
     *gp<u64>(p + peb::ImageBaseAddress) = eb;
     *gp<u32>(p + peb::NumberOfProcessors) = g_config.cpus;
     // Debugging aid: POCKETNT_GFLAGS sets NtGlobalFlag (0x70 = heap tail, free and parameter checks).
@@ -606,7 +758,7 @@ static void install_inherited(const BootSpec& spec) {
     }
 
     // Process parameters, normalized: every pointer is absolute.
-    const std::u16string& cmdline = spec.cmdline;
+    const std::u16string cmdline = fewer_processes(spec.image, spec.cmdline);
     // The environment: a child's block as its parent gave it, else ours, sorted as Windows keeps it.
     std::vector<std::u16string> env;
     if (!spec.environment.empty()) {
@@ -674,6 +826,8 @@ static void install_inherited(const BootSpec& spec) {
     // The initial thread.
     auto th = std::make_shared<Thread>();
     th->tid = static_cast<u64>(gettid()) * 8 + 4;
+    th->start = eb + exe->img.entry_rva, th->param = g_wow ? p + kWowPeb : p;
+    if (g_wow) wow_process(p, pp);
     s = setup_thread_memory(th.get(), std::max<u64>(exe->img.stack_reserve, 1 << 20), exe->img.stack_commit);
     if (!nt_success(s)) fatal("cannot allocate the initial thread");
     *gp<u16>(th->teb + teb::SameTebFlags) = 0x400;  // InitialThread: ntdll gives .NET programs their entry point by it
@@ -686,7 +840,7 @@ static void install_inherited(const BootSpec& spec) {
     debug_image_mapped(narrow(exe->nt_path), eb);
     debug_image_mapped("ntdll.dll", nb);
     ctx.X[0] = eb + exe->img.entry_rva;
-    ctx.X[1] = p;
+    ctx.X[1] = th->param;
     ctx.X[18] = th->teb;
     ctx.Sp = th->stack_base;
     PN_INFO("[boot] %s at %llx, ntdll at %llx, PEB %llx, TEB %llx", narrow(image_dos).c_str(), (unsigned long long)eb,
@@ -697,6 +851,7 @@ static void install_inherited(const BootSpec& spec) {
     proc.command_line = cmdline;
     proc.image = image_information(exe->img);
     proc.image.TransferAddress = eb + exe->img.entry_rva;
+    g_wow_up = g_wow;
     ensure_namespace();
     ke::start();
     if (spec.child) {

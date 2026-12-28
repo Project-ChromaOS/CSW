@@ -12,7 +12,12 @@ after: 3 calls
 idle: not hung
 busy: hung, sent 0, error 1460, given up in time
 later: 4, not hung
+fresh threads: 30 31 3
 thread ended: yes
+told again
+the last message
+destroyed by itself: 1
+its parent: 1
 told 0: Environment
 told 1: Policy
 told 2: Environment

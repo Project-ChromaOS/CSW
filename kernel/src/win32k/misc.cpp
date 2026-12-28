@@ -180,6 +180,7 @@ void accels_gone(u32 pid) {
             ++it;
             continue;
         }
+        if (u64 obj = handle_object(it->first, TYPE_ACCELTABLE)) heap_free(obj);
         handle_free(it->first);
         it = accels().erase(it);
     }
@@ -222,6 +223,7 @@ NTSYS(NtUserCopyAcceleratorTable) {
 
 NTSYS(NtUserDestroyAcceleratorTable) {
     if (!accels().erase(c.arg(0))) return 0;
+    if (u64 obj = handle_object(c.arg(0), TYPE_ACCELTABLE)) heap_free(obj);
     handle_free(c.arg(0));
     return 1;
 }
@@ -589,6 +591,7 @@ NTSYS(NtUserSetLayeredWindowAttributes) {
     w->colorkey = to_pixel(c.arg32(1) & 0xFFFFFF);
     w->alpha = (c.arg32(3) & 2) ? static_cast<u8>(c.arg32(2)) : 255;
     w->layered = static_cast<u8>(0x80 | (c.arg32(3) & 3) | 8);
+    if (w->own_picture) w->own_picture = false, ++layout_generation();  // its DCs draw again
     damage(w);
     return 1;
 }
@@ -619,7 +622,12 @@ NTSYS(NtUserUpdateLayeredWindow) {
                 if (sx + i >= 0 && sx + i < src->surface->width && sy + j >= 0 && sy + j < src->surface->height)
                     w->surf[size_t(j) * w->surf_w + i] = src->surface->row(sy + j)[sx + i];
     }
+    if (!w->own_picture) w->own_picture = true, ++layout_generation();  // its DCs draw no more
     u32 fl = c.arg32(8);
+    if (!c.arg(4) && !fl && (w->layered & 8)) {  // only moved: it looks as before
+        damage(w);
+        return 1;
+    }
     w->colorkey = to_pixel(c.arg32(6) & 0xFFFFFF);
     w->alpha = 255;
     w->layered = 0x80 | 8 | ((fl & 1) ? 1 : 0);
@@ -769,6 +777,15 @@ NTSYS(NtUserEnumDisplayMonitors) {
     HeapBlock r(sizeof(Rect));
     *gp<Rect>(r.p) = desktop()->rect();
     if (c.arg(1) && intersect(*gp<Rect>(c.arg(1)), desktop()->rect()).empty()) return 1;
+    if (g_wow) {  // user32 calls it
+        struct {
+            u64 monitor, dc;
+            Rect rect;
+            u64 data, proc;
+        } in = {the_monitor(), c.arg(0), *gp<Rect>(r.p), c.arg(3), c.arg(2)};
+        std::vector<u8> out;
+        return nt_success(user_callback(c, CB_ClientMonitorEnumProc, &in, sizeof in, &out)) && out.size() >= 4 && *reinterpret_cast<u32*>(out.data());
+    }
     return guest_call(c, c.arg(2), {the_monitor(), c.arg(0), r.p, c.arg(3)});
 }
 
@@ -820,14 +837,22 @@ static u32 aware_context(u32 v) {
 u32 process_dpi_context() { return aware_context(g_dpi_context ? g_dpi_context : 0x6010); }
 NTSYS(NtUserGetProcessDpiAwarenessContext) { return process_dpi_context(); }
 
+// What a thread starts with (CLIENTINFO). user32 lets a program say once what it is, with its manifest or a call, and has
+// a program that never does for unaware. So those are aware by their threads, and may still say something else.
+u32 thread_dpi_context() { return g_config.dpi != 96 && (g_dpi_context & 0xF) == 0 ? (0x11 | g_config.dpi << 8) : 0; }
+
 // NtUserSetProcessDpiAwarenessContext(context, flags): once per process
 NTSYS(NtUserSetProcessDpiAwarenessContext) {
     if (g_dpi_set) {
         set_last_error(c, 5);
         return 0;
     }
+    const u32 before = thread_dpi_context();
     g_dpi_context = c.arg32(0);
     g_dpi_set = true;
+    if (before && !thread_dpi_context())
+        for (auto& t : live_threads())
+            if (u32* now = gp<u32>(t->teb + ci::Teb + ci::dpiContext); t->teb && *now == before) *now = 0;  // the process's
     return 1;
 }
 
@@ -881,6 +906,17 @@ NTSYS(NtUserCreateActivationObject) {
     return 1;
 }
 NTSYS(NtUserEnableMouseInPointerForWindow) { return 1; }
+
+// NtUserGetCurrentInputMessageSource(INPUT_MESSAGE_SOURCE*): what the message came from that the thread took last. A finger
+// is a mouse here, as in the messages themselves.
+NTSYS(NtUserGetCurrentInputMessageSource) {
+    if (!c.arg(0)) return 0;
+    const u32 m = queue_of(w32(c).tid).last.message;
+    const bool key = m >= 0x100 && m <= 0x109, mouse = (m >= 0x200 && m <= 0x20E) || (m >= 0xA0 && m <= 0xAD), touch = m >= 0x240 && m <= 0x257;
+    gp<u32>(c.arg(0))[0] = key ? 1 : mouse ? 2 : touch ? 4 : 0;  // IMDT_KEYBOARD, _MOUSE, _TOUCH, _UNAVAILABLE
+    gp<u32>(c.arg(0))[1] = key || mouse || touch ? 1 : 0;        // IMO_HARDWARE, IMO_UNAVAILABLE
+    return 1;
+}
 
 // NtUserConsoleControl(what, info, size): what a console host tells of its window: the caret, the foreground,
 // which program the window belongs to. Nothing here depends on it.

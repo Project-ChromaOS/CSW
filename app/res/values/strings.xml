@@ -11,6 +11,12 @@
     <string name="next">Continue</string>
     <string name="back">Back</string>
 
+    <!-- The language of the app itself -->
+    <string name="language_sign" translatable="false">🌐 %1$s</string>
+    <string name="language_name">English</string>
+    <string name="language_app">App language</string>
+    <string name="language_phone">As on the phone</string>
+
     <!-- Setup: the language -->
     <string name="language_title">Welcome to PocketNT</string>
     <string name="language_about">Run Windows on Arm programs on your phone. Which language should Windows have?</string>
@@ -70,7 +76,7 @@
     <string name="ready_about">The first start takes a little longer.</string>
     <string name="ready_tap">Tap to click, hold for a right click</string>
     <string name="ready_scroll">One finger scrolls, two fingers zoom</string>
-    <string name="ready_bar">The handle at the left edge opens the keyboard and more</string>
+    <string name="ready_bar">The ☰ button in the taskbar opens the keyboard and more</string>
     <string name="ready_kept">The setup file is kept for next time: %1$s, %2$s</string>
     <string name="ready_delete">Delete</string>
     <string name="ready_deleted">The setup file is deleted.</string>
@@ -81,7 +87,7 @@
     <string name="error_gone">Microsoft no longer offers this file. A newer PocketNT may know where to get another. If you have the ESD file, you can use that.</string>
     <string name="error_space">There is not enough space: %1$s are needed, %2$s are free.</string>
     <string name="error_space_button">Storage settings</string>
-    <string name="error_other_file">PocketNT cannot use this file. It needs an ESD file of Windows 11 %1$s for Arm, in English or Simplified Chinese; \"Copy link\" has its address.</string>
+    <string name="error_other_file">PocketNT cannot use this file. It needs an ESD file of Windows 11 %1$s for Arm in one of the languages offered here; \"Copy link\" has its address.</string>
     <string name="error_damaged">The file is damaged. Please download it again.</string>
     <string name="error_open">The file cannot be opened.</string>
     <string name="error_no_chooser">This phone has no app to choose files with.</string>
@@ -93,7 +99,10 @@
     <string name="bar_hint">Tap here for the menu: keyboard, programs and more</string>
     <string name="bar_awake">Keep the screen on</string>
     <string name="x86_title">A 32-bit program</string>
-    <string name="x86_about">%1$s is a 32-bit program (x86). PocketNT runs 64-bit programs: for ARM64, and for Intel and AMD (x64).\n\nMany 64-bit programs come in a 32-bit installer. Then take the program\'s ZIP, portable or MSI download, or unpack the installer with 7-Zip.</string>
+    <string name="x86_about">%1$s is a 32-bit program (x86). What Windows needs for these is not on this phone yet. It can be added.\n\nOften only the installer is 32-bit, and the program in it is not. PocketNT can also take the program out and start it.</string>
+    <string name="x86_unpack">Take out the program</string>
+    <string name="missing_title">A file is missing</string>
+    <string name="missing_about">%1$s cannot start, because it needs %2$s, and this file was not found.\n\nIf you copied the program to the phone, copy its whole folder. If the file belongs to other software that the program needs, install that first.</string>
     <string name="awake_on">The screen stays on while PocketNT is open.</string>
     <string name="awake_off">The screen turns off as set in Android, but not while a program such as a video player needs it.</string>
     <string name="bar_keyboard">Keyboard</string>
@@ -104,8 +113,22 @@
     <string name="display_scale_custom_value">Scale: %1$d%% (%2$d DPI)</string>
     <string name="display_smooth_zoom">Smooth scaling when zoomed</string>
     <string name="display_smooth_zoom_about">1:1 view is always crisp. Turn off for sharp nearest-neighbor pixels even when zoomed in.</string>
+    <string name="display_turn">Turn the desktop with the phone</string>
+    <string name="display_clear">Keep clear of the camera and the gesture bar</string>
+    <string name="display_gpu">Direct3D 11 is drawn by the phone\'s GPU: %1$s</string>
+    <string name="display_no_gpu">Direct3D is drawn by the processor, without the phone\'s GPU</string>
+    <string name="display_shape">Shape of the desktop</string>
+    <string name="shape_screen">As the screen</string>
+    <string name="display_theme">Theme</string>
+    <string name="theme_android">Follow Android</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_dark">Dark</string>
     <string name="display_apply">Apply</string>
     <string name="display_restart_about">The new display scale will take effect once Windows restarts.</string>
+    <string name="bar_mouse">Mouse</string>
+    <string name="bar_capture">Mouse and trackpad for Windows only</string>
+    <string name="capture_on">Three and four fingers on the trackpad, and the edges of the screen, are for Windows now. Tap the screen, or the menu button of the taskbar, to get the pointer back.</string>
+    <string name="capture_off">The mouse is shared with Android again.</string>
     <string name="bar_own_window">Window of its own</string>
     <string name="bar_shortcut">Add to Home screen</string>
     <string name="bar_storage">Phone storage</string>
@@ -114,6 +137,12 @@
     <string name="bar_desktop">To the desktop</string>
     <string name="no_window">Open a program first.</string>
     <string name="no_shortcuts">This home screen takes no shortcuts.</string>
+
+    <!-- The mouse dock -->
+    <string name="mouse_dock">Mouse buttons</string>
+    <string name="mouse_dock_off">Tap: left button. Two fingers: right button. Press long: drag.</string>
+    <string name="mouse_left">Left</string>
+    <string name="mouse_right">Right</string>
 
     <!-- Windows starts and ends -->
     <string name="starting">Starting %1$s…</string>
@@ -160,8 +189,8 @@
     <string name="help_discord" translatable="false">Discord</string>
     <string name="help_telegram" translatable="false">Telegram</string>
 
-    <string name="old_title">PocketNT needs Android 12 or later</string>
-    <string name="old_about">This device has Android %1$s. Once it is updated to Android 12 or later, PocketNT can run here.</string>
+    <string name="old_title">PocketNT needs Android 10 or later</string>
+    <string name="old_about">This device has Android %1$s. Once it is updated to Android 10 or later, PocketNT can run here.</string>
 
     <!-- New versions, and the report -->
     <string name="help_updates">Check for a new version (this is %1$s)</string>
@@ -173,7 +202,12 @@
     <string name="report_open">Open GitHub</string>
     <string name="report_copied">The report is copied. Paste it into the last field of the form.</string>
     <string name="update_title">PocketNT %1$s is out</string>
-    <string name="update_about">You have %1$s. Download the new version and open it to install it; Windows and your files stay.</string>
+    <string name="update_about">You have %1$s. Windows and your files stay.</string>
+    <string name="update_save">Installing ends Windows, so save your work there first.</string>
+    <string name="update_no_news">What is new could not be read. It is on the download page.</string>
+    <string name="update_now">Update</string>
+    <string name="update_loading">Downloading PocketNT %1$s</string>
+    <string name="update_failed">The update could not be downloaded</string>
     <string name="update_get">Download page</string>
     <string name="update_skip">Skip this version</string>
     <string name="update_looking">Looking for a new version…</string>
@@ -184,4 +218,59 @@
     <string name="update_is_off">PocketNT does not look for new versions by itself.</string>
     <string name="update_turn_off">Turn off</string>
     <string name="update_turn_on">Turn on</string>
+    <string name="bar_programs">Get programs</string>
+    <string name="bar_features">Windows features</string>
+    <string name="program_browser">Browse the web</string>
+    <string name="program_video">Play videos and music</string>
+    <string name="program_text">Write and edit text</string>
+    <string name="program_archives">Open ZIP and other archives</string>
+    <string name="program_there">installed</string>
+    <string name="program_size">%1$d MB</string>
+    <string name="program_about">It is downloaded from %1$s (about %2$d MB) and then installed in Windows. Installing needs up to %3$d MB of free space; part of it is free again afterwards.</string>
+    <string name="program_get">Install</string>
+    <string name="program_again">Install again</string>
+    <string name="program_loading">Downloading…</string>
+    <string name="program_space">There is not enough free space on the phone: about %1$d MB are needed.</string>
+    <string name="program_failed">%1$s was not installed</string>
+    <string name="program_broken">The download did not arrive whole. Please try again.</string>
+    <string name="features_keep">Save</string>
+    <string name="features_usual">Recommended</string>
+    <string name="features_restart">This takes effect when Windows starts again. What is open in Windows will be closed.</string>
+    <string name="feature_install">Install and remove programs</string>
+    <string name="feature_install_about">For programs that come as MSI packages</string>
+    <string name="feature_packages">Modern apps</string>
+    <string name="feature_packages_about">For apps that come as MSIX or APPX packages</string>
+    <string name="feature_look">Look of windows</string>
+    <string name="feature_look_about">Themes and colors</string>
+    <string name="feature_health">System information and event log</string>
+    <string name="feature_health_about">For programs that check or manage Windows</string>
+    <string name="feature_devices">Find devices on the network</string>
+    <string name="feature_devices_about">TVs, media servers and others nearby</string>
+    <string name="feature_reports">Error reports</string>
+    <string name="feature_reports_about">Windows collects details when a program crashes</string>
+    <string name="feature_place">Location and phone</string>
+    <string name="feature_place_about">Few programs need it; most work without it</string>
+    <string name="feature_fingerprint">Fingerprint and face sign-in</string>
+    <string name="feature_fingerprint_about">For Windows only; the phone\u2019s own sensor is not used</string>
+
+    <!-- The list of Windows' programs in Android -->
+    <string name="no_window_yet">%1$s has not opened a window yet.</string>
+    <string name="apps_title">Start</string>
+    <string name="apps_search">Search programs</string>
+    <string name="apps_pinned">Pinned</string>
+    <string name="apps_all">All</string>
+    <string name="apps_desktop">Desktop</string>
+    <string name="apps_off">Turn off Windows? What its programs have not saved is lost.</string>
+    <string name="apps_none">The list of programs is made once the Windows desktop has started.</string>
+
+    <string name="bar_32">32-bit programs</string>
+    <string name="add32_here">Windows can run 32-bit programs too now. What it needs for them is in the Windows file on this phone and takes %1$s of space.</string>
+    <string name="add32_download">Windows can run 32-bit programs too now. For that, %1$s are downloaded from Microsoft\'s server; on the phone they take %2$s. You can go on using Windows meanwhile.</string>
+    <string name="add32_add">Add</string>
+    <string name="add32_begins">Adding what 32-bit programs need. You can go on using Windows.</string>
+    <string name="add32_done">32-bit programs can run now.</string>
+    <string name="add32_failed">The part for 32-bit programs was not added: %1$s</string>
+    <string name="add32_working">%1$d %% is done.</string>
+    <string name="add32_stop">Stop</string>
+    <string name="add32_again">This Windows is not of the version that PocketNT now installs. Use \"Install Windows again\" to get one that runs 32-bit programs.</string>
 </resources>

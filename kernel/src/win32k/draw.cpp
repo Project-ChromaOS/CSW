@@ -254,6 +254,7 @@ Painter::Painter(Window* w, bool whole) {
     d.hwnd = w->hwnd;
     d.top_x = t->rect().left;
     d.top_y = t->rect().top;
+    if (t->own_picture) return;
     d.clips = intersect_with(shifted(visible_region(w, whole, false), -d.top_x, -d.top_y),
                              Rect{0, 0, t->surf_w, t->surf_h});
 }

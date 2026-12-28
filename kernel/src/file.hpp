@@ -17,7 +17,7 @@ constexpr u32 FILE_NON_DIRECTORY_FILE = 0x40;
 constexpr u32 FILE_DELETE_ON_CLOSE = 0x1000;
 constexpr u32 FILE_OPEN_FOR_BACKUP_INTENT = 0x4000;
 
-enum class Device : u8 { Disk, Null, Pipe, Console, Random, Ksec, Afd, Nsi, Mount, CmApi, CmNotify, Pcw, ConDrv, Sound, Android, Mmcss };
+enum class Device : u8 { Disk, Null, Pipe, Console, Random, Ksec, Afd, Nsi, Mount, CmApi, CmNotify, Pcw, ConDrv, Sound, Android, Mmcss, Redirector };
 
 struct Call;
 struct PipeInstance;
@@ -34,6 +34,8 @@ struct File : Object {
     std::string host_path;
     std::u16string nt_path;
     bool directory = false;
+    bool whole = false;    // a drive, not its root directory (nt/volume.cpp)
+    bool changed = false;  // something was written through it
     u32 access = 0;
     u32 options = 0;
     bool delete_on_close = false;

@@ -23,6 +23,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.Locale;
 
 /**
  * The Windows images PocketNT is made for. They are on Microsoft's servers, in one file for each language. The app
@@ -36,28 +37,30 @@ final class WindowsImage {
 
     /** Another one takes a line here, and all of the tests with it. */
     static final WindowsImage[] ALL = {
-            new WindowsImage(VERSION, BUILD_26H2, "en", "a59019b7-e04b-4a43-8182-4b30dbd9e1f2", "en-us", 6439436127L,
-                    "72a1aa95966f4b077f97a048dcdbdc09166a9bb0b8a43effd384f3976783c77a"),
-            new WindowsImage(VERSION, BUILD_26H2, "zh", "46ffa33a-ee7f-4ca7-83c8-1505e8816c76", "zh-cn", 6661209114L,
-                    "b67c917daca0104ec1c01e35048f569026539d7f4ed082997d9200b7b055a795"),
+            new WindowsImage(VERSION, BUILD_26H2, "en", "English", "English", "a59019b7-e04b-4a43-8182-4b30dbd9e1f2", "en-us", 6439436127L,
+                    "72a1aa95966f4b077f97a048dcdbdc09166a9bb0b8a43effd384f3976783c77a", "ce3a21e81870f04c3a1513720945b02568165668"),
+            new WindowsImage(VERSION, BUILD_26H2, "zh", "简体中文", "Chinese-Simplified", "46ffa33a-ee7f-4ca7-83c8-1505e8816c76", "zh-cn", 6661209114L,
+                    "b67c917daca0104ec1c01e35048f569026539d7f4ed082997d9200b7b055a795", "ba78411af7992462e79a5b2fc803c870c1cc4e9e"),
     };
 
     final String version;   // as Microsoft calls it
-    final String language;  // of Android's locales that prefer it
+    final String language;  // of Android's locales that prefer it; zh is Simplified Chinese
     final String name;      // of the language, in the language itself
     final String url;
     final long size;
+    final String x86;       // the number `pntsetup add ... x86` has for its 32-bit part
     private final String stem, sha256;
 
-    private WindowsImage(String version, String build, String language, String id, String culture, long size, String sha256) {
-        boolean chinese = language.equals("zh");
+    private WindowsImage(String version, String build, String language, String name, String file, String id, String culture, long size,
+                         String sha256, String x86) {
         this.version = version;
         this.language = language;
-        this.name = chinese ? "简体中文" : "English";
+        this.name = name;
         this.url = SERVER + id + "/" + build + culture + ".esd";
         this.size = size;
-        this.stem = "Windows11-" + version + "-Arm64-" + (chinese ? "Chinese-Simplified" : "English");
+        this.stem = "Windows11-" + version + "-Arm64-" + file;
         this.sha256 = sha256;
+        this.x86 = x86;
     }
 
     /** The one with this many bytes, which differ for all of them; null for a file that is none of them. */
@@ -70,6 +73,11 @@ final class WindowsImage {
     static WindowsImage of(String language) {
         for (WindowsImage i : ALL) if (i.language.equals(language)) return i;
         return ALL[0];
+    }
+
+    /** The one for somebody who reads this. */
+    static WindowsImage of(Locale l) {
+        return of(Language.script(l).equals("Hant") ? "zh-Hant" : l.getLanguage());
     }
 
     /** For the user: "26H2, English". */
@@ -232,6 +240,24 @@ final class WindowsImage {
         } finally {
             c.disconnect();
         }
+    }
+
+    /** Some of its bytes, which are not checked: that is up to who reads the image. */
+    byte[] piece(long at, int n) throws IOException {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        c.setConnectTimeout(15000);
+        c.setReadTimeout(15000);
+        c.setRequestProperty("User-Agent", "Android");
+        c.setRequestProperty("Accept-Encoding", "identity");
+        c.setRequestProperty("Range", "bytes=" + at + "-" + (at + n - 1));
+        int code = c.getResponseCode();
+        if (code == 403 || code == 404 || code == 410) throw new Gone();
+        if (code != 206 || c.getContentLengthLong() != n) throw new IOException("status " + code + ", length " + c.getContentLengthLong());
+        byte[] b = new byte[n];
+        try (InputStream in = c.getInputStream()) {  // read to its end, the connection serves the next one too
+            new java.io.DataInputStream(in).readFully(b);
+        }
+        return b;
     }
 
     /** The connection is not encrypted, and a file from elsewhere can be anything: only these very bytes will do. */

@@ -15,13 +15,24 @@ mkdir -p "$CSW_DATA"
 
 ensure_guest_files() {
   if [ -d "$CSW_ROOT/Windows/System32" ] && [ -d "$CSW_LIB/guest" ]; then
-    for f in pntd3d.dll pntd3d64.dll pntaudio.dll pntaudio64.dll pntshell.exe; do
+    for f in pntd3d.dll pntd3d64.dll pntaudio.dll pntaudio64.dll pntvk.dll pntvk64.dll pntshell.exe; do
       if [ -f "$CSW_LIB/guest/$f" ]; then
         if ! cmp -s "$CSW_LIB/guest/$f" "$CSW_ROOT/Windows/System32/$f" 2>/dev/null; then
           cp -f "$CSW_LIB/guest/$f" "$CSW_ROOT/Windows/System32/$f"
         fi
       fi
     done
+    if [ -d "$CSW_ROOT/Windows/SysWOW64" ]; then
+      for pair in "pntd3d32.dll:pntd3d.dll" "pntaudio32.dll:pntaudio.dll" "pntvk32.dll:pntvk.dll"; do
+        src="${pair%%:*}"
+        dst="${pair##*:}"
+        if [ -f "$CSW_LIB/guest/$src" ]; then
+          if ! cmp -s "$CSW_LIB/guest/$src" "$CSW_ROOT/Windows/SysWOW64/$dst" 2>/dev/null; then
+            cp -f "$CSW_LIB/guest/$src" "$CSW_ROOT/Windows/SysWOW64/$dst"
+          fi
+        fi
+      done
+    fi
   fi
 }
 

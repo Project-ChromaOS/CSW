@@ -505,8 +505,8 @@ Window* window_from_point(i32 x, i32 y, bool all) {
 NTSYS(NtUserCreateWindowEx) {
     W32Thread& t = w32(c);
     u32 exstyle = c.arg32(0) & 0x7FFFFFFF;  // the high bit: the caller is ANSI
-    Name cname = read_name(c.arg(1)), vname = read_name(c.arg(2));
-    Name title = read_name(c.arg(3));
+    Name cname = read_name(c.arg(1), true), vname = read_name(c.arg(2), true);
+    Name title = read_name(c.arg(3), true);
     u32 style = c.arg32(4);
     i32 x = static_cast<i32>(c.arg32(5)), y = static_cast<i32>(c.arg32(6));
     i32 cx = static_cast<i32>(c.arg32(7)), cy = static_cast<i32>(c.arg32(8));
@@ -814,9 +814,33 @@ NTSYS(NtUserDeregisterShellHookWindow) {
     return 1;
 }
 
+// What is left once a window knows that it goes: its children, then the last message.
+static void end_window(Call& c, Window* w) {
+    while (Window* k = w->first_child()) {
+        if (k->destroying || k->tid != w->tid) {
+            unlink(k);
+            set_link(k, wnd::spwndParent, nullptr);
+            continue;
+        }
+        destroy_window(c, k);
+    }
+    if (w->dead) return;
+    send_message(c, w, 0x82 /*WM_NCDESTROY*/, 0, 0);
+    bury(w);
+}
+
 void destroy_window(Call& c, Window* w) {
-    if (!w || w->destroying || w == state().desktop || w == state().messages) return;
+    if (!w || w == state().desktop || w == state().messages) return;
     u64 h = w->hwnd;
+    if (w->destroying) {
+        // Its own WM_DESTROY destroys it once more: that call is the one that finishes, as the pages of
+        // property sheets count on, which free what WM_NCDESTROY would go to.
+        if (!w->telling) return;
+        w->telling = false;
+        send_message(c, w, 0x02 /*WM_DESTROY*/, 0, 0);
+        if (!w->dead) end_window(c, w);
+        return;
+    }
     if (call_hooks(c, WH_CBT, HCBT_DESTROYWND, h, 0) || w->dead) return;
     bool top = w->top_level();
     if (w->visible()) {
@@ -844,18 +868,11 @@ void destroy_window(Call& c, Window* w) {
             else set_link(o, wnd::spwndOwner, nullptr);
         }
     }
+    w->telling = true;
     send_message(c, w, 0x02 /*WM_DESTROY*/, 0, 0);
-    while (Window* k = w->first_child()) {
-        if (k->destroying || k->tid != w->tid) {
-            unlink(k);
-            set_link(k, wnd::spwndParent, nullptr);
-            continue;
-        }
-        destroy_window(c, k);
-    }
     if (w->dead) return;
-    send_message(c, w, 0x82 /*WM_NCDESTROY*/, 0, 0);
-    bury(w);
+    w->telling = false;
+    end_window(c, w);
 }
 
 static void reap(Window* w) {
@@ -878,6 +895,8 @@ void thread_gone(u32 tid) {
         if (Window* w = at(p); w && w->tid == tid) mine.push_back(w);
     for (Window* w : mine) reap(w);
     std::erase_if(state().hot_keys, [&](auto& k) { return k.tid == tid; });
+    raw_gone(tid);
+    if (Input& in = input_state(); in.clip_tid == tid) in.clip_tid = 0;
     queue_gone(tid);
     hooks_gone(tid);
     window_hooks_gone(tid);
@@ -1237,7 +1256,7 @@ static u64 set_window_long(Call& c, Window* w, i32 index, u64 v, bool ptr, bool 
         struct { u32 old_style, new_style; } ss{static_cast<u32>(old), static_cast<u32>(v)};
         send_struct(c, w, 0x7C, u64(-20), ss);
         w->exstyle() = (ss.new_style & ~WS_EX_TOPMOST) | (static_cast<u32>(old) & WS_EX_TOPMOST);
-        if (!(ss.new_style & 0x80000)) w->layered = 0;
+        if (!(ss.new_style & 0x80000)) w->layered = 0, w->own_picture = false;
         relayout();
         send_struct(c, w, 0x7D, u64(-20), ss);
         break;
@@ -1300,7 +1319,7 @@ NTSYS(NtUserSetParent) {
 NTSYS(NtUserDefSetText) {
     Window* w = window(c.arg(0));
     if (!w) return 0;
-    Name n = read_name(c.arg(1));
+    Name n = read_name(c.arg(1), true);
     set_window_text(w, n.text);
     if (w->visible()) shell_event(kShellRedraw, w);
     if (!w->child() && really_visible(w)) {

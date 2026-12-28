@@ -350,7 +350,9 @@ NTSYS(NtGdiCreateSessionMappedDIBSection) {
     auto sec = ref_as<Section>(c.arg(1), pn::ObjType::Section, s);
     if (!sec) return 0;
     u64 at = c.arg32(2), size = u64(d.stride) * d.height;
-    if (at + size > sec->size) return 0;
+    if (size > sec->size || at > sec->size - size) return 0;
+    auto& t = session_dibs();
+    if (t.next >= 0x10000) return 0;
     u64 bits;
     if (sec->cell && sec->cell->mem) {
         bits = sec->cell->mem + at;
@@ -358,10 +360,11 @@ NTSYS(NtGdiCreateSessionMappedDIBSection) {
         ++sec->cell->in_flight;  // for as long as the session lives
     } else {
         bits = shm_alloc(size);
-        if (pread(sec->fd, gp<void>(bits), size, static_cast<off_t>(sec->fd_base + at)) != static_cast<ssize_t>(size)) return 0;
+        if (pread(sec->fd, gp<void>(bits), size, static_cast<off_t>(sec->fd_base + at)) != static_cast<ssize_t>(size)) {
+            shm_free(bits);
+            return 0;
+        }
     }
-    auto& t = session_dibs();
-    if (t.next >= 0x10000) return 0;
     u32 i = t.next++;
     SessionDib e{};
     e.handle = i | u64(0x100 | GDI_BITMAP) << 16;

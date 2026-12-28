@@ -11,20 +11,25 @@ ZIG="${ZIG:-$(command -v zig)}"
 mkdir -p "$BUILD_ROOT" "$OUT/bin" "$OUT/guest"
 
 echo "=== Zig: $("$ZIG" version) ==="
-echo "=== 1. Building Windows Guest Drivers (ARM64 + x64) ==="
+echo "=== 1. Building Windows Guest Drivers (ARM64 + x64 + x86 WOW64) ==="
 cd "$SRC"
-for cpu in aarch64 x86_64; do
-  to=""
-  [ "$cpu" = "x86_64" ] && to="64"
+for spec in "aarch64:" "x86_64:64" "x86:32"; do
+  cpu="${spec%%:*}"
+  to="${spec##*:}"
   "$ZIG" c++ -target "${cpu}-windows-gnu" -O2 -s -fno-exceptions -fno-rtti -shared \
     -Wall -Wno-unused-parameter -Wno-missing-field-initializers -Wno-cast-function-type -Wno-pragma-pack \
-    -o "$OUT/guest/pntd3d${to}.dll" driver/umd/*.cpp -luser32 -lntdll
+    -o "$OUT/guest/pntd3d${to}.dll" driver/umd/*.cpp driver/umd/pntd3d.def -luser32 -lntdll
   rm -f "$OUT/guest/pntd3d${to}.lib" "$OUT/guest/pntd3d${to}.pdb"
 
   "$ZIG" c++ -target "${cpu}-windows-gnu" -std=c++20 -O2 -s -fno-exceptions -fno-rtti -fms-extensions -shared \
     -Wall -Wno-unused-parameter -Wno-missing-field-initializers \
     -o "$OUT/guest/pntaudio${to}.dll" driver/audio/*.cpp driver/audio/pntaudio.def -lole32 -luser32
   rm -f "$OUT/guest/pntaudio${to}.lib" "$OUT/guest/pntaudio${to}.pdb"
+
+  "$ZIG" c++ -target "${cpu}-windows-gnu" -std=c++20 -O2 -s -fno-exceptions -fno-rtti -shared \
+    -Wall -Wno-unused-parameter -Wno-missing-field-initializers -Wno-cast-function-type \
+    -o "$OUT/guest/pntvk${to}.dll" driver/vulkan/icd_dll.cpp driver/vulkan/icd_client.cpp driver/vulkan/pntvk.def -lgdi32 -lkernel32
+  rm -f "$OUT/guest/pntvk${to}.lib" "$OUT/guest/pntvk${to}.pdb"
 done
 
 echo "=== 2. Building Windows ARM64 Shell (pntshell.exe) ==="

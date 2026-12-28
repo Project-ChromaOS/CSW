@@ -3,7 +3,16 @@
 #include <initializer_list>
 #include <cstdio>
 
+static int g_right, g_wrong;
+static void source(bool key) {
+    static auto get = reinterpret_cast<BOOL(WINAPI*)(DWORD*)>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetCurrentInputMessageSource")));
+    DWORD from[2] = {9, 9};
+    if (get && get(from)) (key == (from[0] == 1 && from[1] == 1) ? g_right : g_wrong)++;
+}
+
 static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
+    if (m == WM_KEYDOWN || m == WM_KEYUP) source(true);
+    if (m == WM_USER) source(false);
     if (m == WM_KEYDOWN || m == WM_SYSKEYDOWN || m == WM_KEYUP || m == WM_SYSKEYUP)
         printf("%s vk %02x scan %02x%s%s\n", m == WM_KEYDOWN || m == WM_SYSKEYDOWN ? "down" : "up  ", (int)wp, (int)(lp >> 16 & 0xFF), lp & 1 << 24 ? " extended" : "",
                m == WM_KEYDOWN && lp & 1 << 30 ? " again" : "");
@@ -47,7 +56,9 @@ int main() {
     send(0, 0x50, KEYEVENTF_SCANCODE | KEYEVENTF_EXTENDEDKEY), send(0, 0x50, KEYEVENTF_SCANCODE | KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP);
     send(VK_RCONTROL, 0, 0), send(VK_RCONTROL, 0, KEYEVENTF_KEYUP);
     send(VK_RSHIFT, 0, 0), send(VK_RSHIFT, 0, KEYEVENTF_KEYUP);
+    PostMessageW(w, WM_USER, 0, 0);
     MSG m;
     for (DWORD until = GetTickCount() + 300; (int)(until - GetTickCount()) > 0; Sleep(5))
         while (PeekMessageW(&m, 0, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
+    printf("source of a message: %d right, %d wrong\n", g_right, g_wrong);
 }

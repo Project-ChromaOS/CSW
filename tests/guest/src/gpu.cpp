@@ -590,7 +590,7 @@ static void buffers(Dev& v, Out&) {  // the three kinds of buffer in a pixel sha
     CK(v.d->CreateShaderResourceView(c, &d, &s[2]));
     v.c->PSSetShaderResources(0, 3, s);
     shaders(v, "Buffer<float4> a : register(t0); StructuredBuffer<uint4> b : register(t1); ByteAddressBuffer c : register(t2);\n"
-        "float4 x(V i) : SV_Target { uint n = (uint)i.p.x / 2; uint l, m; b.GetDimensions(l, m); if (i.p.y < 40) return a[n]; if (i.p.y < 80) return float4((b[n / 4][n % 4] >> uint3(0, 8, 16) & 255) / 255.0, l / 16.0); return float4((c.Load(n * 4) >> uint3(16, 8, 0) & 255) / 255.0, m / 16.0); }", "full", "x");
+        "float4 x(V i) : SV_Target { uint n = (uint)i.p.x / 2; uint l, m; b.GetDimensions(l, m); if (i.p.y < 40) { uint len; a.GetDimensions(len); if (len != 56) return 1; return a[n]; } if (i.p.y < 80) return float4((b[n / 4][n % 4] >> uint3(0, 8, 16) & 255) / 255.0, l / 16.0); return float4((c.Load(n * 4) >> uint3(16, 8, 0) & 255) / 255.0, m / 16.0); }", "full", "x");
     constants(v);
     v.c->Draw(3, 0);
 }

@@ -202,9 +202,14 @@ void dispatch_syscall(u32 ssn, Call& c) {
             logf("    from%s", callers(c).c_str());
         }
     } else {
-        PN_INFO("[syscall] %s (0x%x) is not implemented (%llx, %llx, %llx, %llx)", s.name ? s.name : "unknown service",
-                ssn, (unsigned long long)c.x(0), (unsigned long long)c.x(1), (unsigned long long)c.x(2),
-                (unsigned long long)c.x(3));
+        // A program may ask many times a second: a few lines of each say it all.
+        static std::atomic<u8> said[0x2000];
+        if (g_verbose >= 2 || said[ssn & 0x1FFF].load(std::memory_order_relaxed) < 3) {
+            said[ssn & 0x1FFF].fetch_add(1, std::memory_order_relaxed);
+            PN_INFO("[syscall] %s (0x%x) is not implemented (%llx, %llx, %llx, %llx)", s.name ? s.name : "unknown service",
+                    ssn, (unsigned long long)c.x(0), (unsigned long long)c.x(1), (unsigned long long)c.x(2),
+                    (unsigned long long)c.x(3));
+        }
         // win32k services return BOOLs, handles and counts: 0 is their failure.
         r = (ssn & 0x1000) ? 0 : st::NOT_IMPLEMENTED;
     }

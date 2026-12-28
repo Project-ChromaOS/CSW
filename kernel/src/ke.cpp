@@ -921,6 +921,7 @@ void start() {
         c->command_line = sstr(p.command_line);
         c->info = p.image;
         c->token = token_state(process_token().get());
+        c->protection = p.protection;
     }
     int s = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     sockaddr_un a;
